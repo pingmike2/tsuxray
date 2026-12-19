@@ -25,6 +25,8 @@ env:
   GOMOD_VERSION: v0.0.0-20261011034528-197770444867
   HEV_VERSION: 5.20.0
   XRAY_VERSION: v26.11.9
+  XCODEGEN_VERSION: 2.49.1
+  LDID_VERSION: v2.1.5-procursus8
   APP_NAME: TsuXray
 
 jobs:
@@ -91,7 +93,10 @@ jobs:
         working-directory: ios
         run: |
           set -euo pipefail
-          brew install xcodegen
+          # 直接下二进制，不走 brew（brew 的 xcodegen/ldid 会连带升降依赖，慢且偶发 link 失败）
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen
+          export PATH="/tmp/xcodegen/xcodegen/bin:$PATH"
           xcodegen generate
           xcodebuild -project TsuXray.xcodeproj -scheme TsuXray -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
@@ -104,14 +109,10 @@ jobs:
           set -euo pipefail
           APP="ios/build/Build/Products/Release-iphoneos/${APP_NAME}.app"
           test -d "$APP/PlugIns/TsuXrayTunnel.appex" || { echo "没有隧道扩展"; ls -R "$APP"; exit 1; }
-          # brew 的 ldid 会连带升降 openssl，link 那步可能报错但二进制已经装上，所以容错后自己找
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid || true
-          LDID="$(command -v ldid || true)"
-          if [ -z "$LDID" ]; then
-            LDID="$(ls /usr/local/Cellar/ldid/*/bin/ldid /opt/homebrew/Cellar/ldid/*/bin/ldid 2>/dev/null | head -1 || true)"
-          fi
-          [ -x "$LDID" ] || { echo "ldid 没装上"; exit 1; }
-          echo "ldid: $LDID"
+          curl -fsSL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/${LDID_VERSION}/ldid_macosx_x86_64"
+          chmod +x /tmp/ldid
+          LDID=/tmp/ldid
+          "$LDID" 2>&1 | head -1 || true
           "$LDID" -Sios/App/App.entitlements "$APP/${APP_NAME}"
           "$LDID" -Sios/Tunnel/Tunnel.entitlements "$APP/PlugIns/TsuXrayTunnel.appex/TsuXrayTunnel"
           find "$APP" \( -name "*.dylib" -o -name "*.framework" -type d \) -print | while read -r item; do
