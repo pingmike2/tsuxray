@@ -21,8 +21,9 @@ struct RulesView: View {
                 GEOSITE,category-ads-all,REJECT
                 RULE-SET,cncidr,DIRECT
                 MATCH,PROXY（兜底）
-                策略可以写 DIRECT / PROXY / REJECT，也可以直接写 Clash 的节点分组名
-                （本地只有一个当前节点，组名一律按 PROXY 走）。从上往下先命中先用。
+                策略可以写 DIRECT / PROXY / REJECT，也可以写「分组」页里建的分组名：
+                命中后走那个组选中的节点（油管走 A、奈飞走 B）。组名不存在时按 PROXY 走。
+                从上往下先命中先用。
                 GEOIP / GEOSITE / RULE-SET / MATCH 只对普通节点（Xray）生效；tsubasa 核心只认
                 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD 与「直连」的 IP-CIDR。
                 """)) {

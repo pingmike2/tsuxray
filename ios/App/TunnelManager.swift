@@ -76,7 +76,7 @@ final class TunnelManager: ObservableObject {
 
     /// 起隧道。节点是 tsubasa 就在 App 里先把密码密钥派生好（要 64 MiB，
     /// 扩展没有这么多内存）；普通节点生成 Xray 配置并挑一个回环端口。
-    func connect(node: Node, settings: Settings) async {
+    func connect(node: Node, settings: Settings, nodes: [Node] = [], groups: [NodeGroup] = []) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -98,10 +98,15 @@ final class TunnelManager: ObservableObject {
             return
         }
 
+        // 规则里写到的分组：没建组/组里没节点都只给提示，规则退回 PROXY。
+        let groupPlan = ConfigBuilder.resolveGroups(rules: rules, groups: groups, nodes: nodes)
+        warnings += groupPlan.warnings
+
         var provider: [String: Any] = [Shared.modeKey: node.isTsubasa ? "tsubasa" : "xray"]
         var serverAddress = node.endpoint
         if node.isTsubasa {
-            let toml = ConfigBuilder.yamabikoConfig(node: node, settings: settings, rules: rules)
+            let toml = ConfigBuilder.yamabikoConfig(
+                node: node, nodes: nodes, groups: groups, settings: settings, rules: rules)
             let derived = await Task.detached(priority: .userInitiated) { () -> (String, String?) in
                 var error: NSError?
                 let keys = TsuxrayDeriveTsubasaKeys(toml, &error)
@@ -126,7 +131,8 @@ final class TunnelManager: ObservableObject {
                 return
             }
             let json = ConfigBuilder.xrayConfig(
-                node: node, settings: settings, rules: rules, socksPort: socksPort)
+                node: node, nodes: nodes, groups: groups, settings: settings,
+                rules: rules, socksPort: socksPort)
             provider[Shared.xrayKey] = json
             provider[Shared.socksPortKey] = socksPort
             serverAddress = "\(node.type) \(node.endpoint)"

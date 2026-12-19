@@ -64,3 +64,15 @@ XRAY_GEO_DIR=/path/to/geo go test ./...    # 额外验证 Swift 生成的 Xray J
 Swift 侧只能在 CI 编（`macos-15-intel`，`xcodegen` + `xcodebuild CODE_SIGNING_ALLOWED=NO`），
 `Frameworks/TsuxrayCore.xcframework` 由 `gomobile bind` 现编，hev-socks5-tunnel 用
 Tun2SocksKit 5.20.0 的 `HevSocks5Tunnel.xcframework`（纯 C，没有 Go 运行时）。
+
+## 分组（Clash 策略组）
+
+「分组」页可以建策略组：起个名字、勾几个节点、指定当前用哪个。规则最后一栏写组名即可，
+例如 `DOMAIN-SUFFIX,youtube.com,视频` + 组「视频」选节点 A，`DOMAIN-SUFFIX,netflix.com,奈飞`
++ 组「奈飞」选节点 B，就是 Clash 的分组分流（规则从上到下先命中先用）。
+
+- Xray 路径：每个被引用的分组各生成一个 outbound，路由规则直接指到它。
+- tsubasa 路径：用 yamabiko 的 `nodes = ["tsubasa://…"]` + `active` + `[lanes]`，
+  分组就是 lane；每个节点自带密码/传输/混淆，FEC/CC/streams 沿用当前节点，
+  且适配器模式下 `IP-CIDR` 规则只能指 `direct`（和之前一样）。
+- 组名不存在或组里没选节点时按 `PROXY` 走，主页黄字提示。

@@ -15,10 +15,134 @@ enum ConfigBuilder {
         return host.contains(where: { $0.isLetter }) ? host : ""
     }
 
+    /// 规则里写到的分组名，按出现顺序。
+    static func groupNames(_ rules: [ManualRule]) -> [String] {
+        var names: [String] = []
+        for rule in rules {
+            guard let name = rule.groupName, !names.contains(name) else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    /// 分组名 → 组（先精确，再忽略大小写/首尾空格，跟 Clash 一样的宽松）。
+    static func findGroup(_ name: String, in groups: [NodeGroup]) -> NodeGroup? {
+        if let exact = groups.first(where: { $0.name == name }) { return exact }
+        let target = name.trimmingCharacters(in: .whitespaces).lowercased()
+        return groups.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == target }
+    }
+
+    struct ResolvedGroup {
+        let name: String    // 规则里写的名字
+        let tag: String     // lane / outbound 名：g1、g2 …
+        let node: Node
+    }
+
+    /// 规则引用到的分组 → 具体节点。组没建或组里没节点时记一条提示，规则按 PROXY 走。
+    static func resolveGroups(rules: [ManualRule], groups: [NodeGroup],
+                              nodes: [Node]) -> (resolved: [ResolvedGroup], warnings: [String]) {
+        var resolved: [ResolvedGroup] = []
+        var warnings: [String] = []
+        for (index, name) in groupNames(rules).enumerated() {
+            guard let group = findGroup(name, in: groups) else {
+                warnings.append("规则里的分组「\(name)」还没建，按 PROXY 走")
+                continue
+            }
+            guard let node = group.selectedNode(in: nodes) else {
+                warnings.append("分组「\(name)」里没有可用节点，按 PROXY 走")
+                continue
+            }
+            resolved.append(ResolvedGroup(name: name, tag: "g\(index + 1)", node: node))
+        }
+        return (resolved, warnings)
+    }
+
     /// yamabiko 官方（AFK-in-RL）适配器模式配置。Android 版的 [android] 段、
     /// control/control-token 是 fork 的私有键，上游 configvalidate 会拒绝，
     /// 这里改写上游认得的 [route] 形式；应用侧不再开控制端口。
-    static func yamabikoConfig(node: Node, settings: Settings, rules: [ManualRule]) -> String {
+    static func yamabikoConfig(node: Node, nodes: [Node], groups: [NodeGroup],
+                               settings: Settings, rules: [ManualRule]) -> String {
+        let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
+        if !plan.resolved.isEmpty {
+            return yamabikoNodesConfig(node: node, nodes: nodes, settings: settings,
+                                       rules: rules, plan: plan.resolved)
+        }
+        return yamabikoSingleConfig(node: node, settings: settings, rules: rules)
+    }
+
+    /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
+    /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
+    static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
+                                    rules: [ManualRule],
+                                    plan: [ResolvedGroup]) -> String {
+        // 当前节点排最前，然后是规则要用的节点，其余 tsubasa 节点跟在后面。
+        var ordered: [Node] = [activeNode]
+        for item in plan where !ordered.contains(where: { $0.id == item.node.id }) {
+            ordered.append(item.node)
+        }
+        for item in nodes where item.isTsubasa && !ordered.contains(where: { $0.id == item.id }) {
+            ordered.append(item)
+        }
+        // 节点名是核心认节点的唯一标识：空名用地址顶上，重名加序号。
+        var used = Set<String>()
+        var uriLines: [String] = []
+        var names: [UUID: String] = [:]
+        for item in ordered {
+            var base = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty { base = item.endpoint }
+            var name = base
+            var round = 2
+            while used.contains(name) { name = "\(base) #\(round)"; round += 1 }
+            used.insert(name)
+            names[item.id] = name
+            uriLines.append("\"\(tomlEscape(item.tsubasaCoreURI))\"")
+        }
+
+        var out = "nodes = [\(uriLines.joined(separator: ", "))]\n"
+        out += "active = \"\(tomlEscape(names[activeNode.id] ?? activeNode.title))\"\n"
+        out += "tun-addr = \"10.9.0.2/24\"\n"
+        out += "tun-mtu = 1380\n"
+        out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
+        out += "paths = \(max(1, min(16, activeNode.paths)))\n"
+        out += "tcp-insecure = true\n"
+        let sni = sniServerName(activeNode.server)
+        if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
+        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(settings.fecTarget)\n"
+        out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
+        if activeNode.obfs { out += "prefix = \"tls\"\n" }
+        out += "\n[cc]\nenabled = \(activeNode.cc)\ncompete = false\n"
+        out += "\n[streams]\ntcp = \(activeNode.streams)\n"
+
+        var lanes: [String: String] = [:]
+        var laneLines: [String] = []
+        for item in plan {
+            guard let name = names[item.node.id] else { continue }
+            lanes[item.name] = item.tag
+            laneLines.append("\(item.tag) = \"\(tomlEscape(name))\"")
+        }
+        if !laneLines.isEmpty {
+            out += "\n[lanes]\n" + laneLines.joined(separator: "\n") + "\n"
+        }
+
+        out += "\n[route]\n"
+        out += "ipv6 = \"\(settings.ipv6Mode == 2 ? "direct" : "block")\"\n"
+        out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
+        let goLines = rules.compactMap { rule -> String? in
+            if rule.groupName != nil {
+                // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。
+                return rule.yamabikoLine(lane: lanes[rule.groupName ?? ""] ?? "proxy")
+            }
+            return rule.yamabikoLine(lane: nil)
+        }
+        if !goLines.isEmpty {
+            let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
+            out += "rules = [\(lines)]\n"
+        }
+        return out
+    }
+
+    /// 单节点配置（没有分组时走这条老路径）。
+    static func yamabikoSingleConfig(node: Node, settings: Settings, rules: [ManualRule]) -> String {
         var out = "exits = [\"exit=\(tomlEscape(node.endpoint))\"]\n"
         out += "password = \"\(tomlEscape(node.password))\"\n"
         out += "tun-addr = \"10.9.0.2/24\"\n"
@@ -90,8 +214,8 @@ enum ConfigBuilder {
         return stream
     }
 
-    static func outbound(_ node: Node) -> [String: Any] {
-        var out: [String: Any] = ["tag": "proxy"]
+    static func outbound(_ node: Node, tag: String = "proxy") -> [String: Any] {
+        var out: [String: Any] = ["tag": tag]
         let address = node.address
         switch node.type {
         case "vless":
@@ -149,7 +273,8 @@ enum ConfigBuilder {
 
     /// Clash 规则的顺序就是匹配顺序（先命中先用）；IPv6 禁止规则放在最前。
     /// 有 MATCH 时它就是兜底，不再追加模式默认规则。
-    static func routingRules(_ settings: Settings, rules: [ManualRule]) -> [[String: Any]] {
+    static func routingRules(_ settings: Settings, rules: [ManualRule],
+                             tags: [String: String] = [:]) -> [[String: Any]] {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
@@ -158,7 +283,9 @@ enum ConfigBuilder {
         }
         var hasMatch = false
         for rule in rules {
-            var entry: [String: Any] = ["type": "field", "outboundTag": rule.action]
+            // 规则指向分组时出站是那个分组的 outbound；组没建/没节点就退回 PROXY。
+            let target = rule.groupName.flatMap { tags[$0] } ?? rule.action
+            var entry: [String: Any] = ["type": "field", "outboundTag": target]
             switch rule.kind {
             case .domain, .suffix, .keyword, .geosite:
                 if let matcher = rule.xrayDomain { entry["domain"] = [matcher] }
@@ -187,8 +314,15 @@ enum ConfigBuilder {
 
     /// Xray-core 配置：SOCKS 入站只监听回环，hev-socks5-tunnel（tun2socks）
     /// 把适配器的包送进来。geoip.dat / geosite.dat 由扩展的 bundle 提供。
-    static func xrayConfig(node: Node, settings: Settings, rules: [ManualRule],
-                           socksPort: Int) -> String {
+    static func xrayConfig(node: Node, nodes: [Node], groups: [NodeGroup], settings: Settings,
+                           rules: [ManualRule], socksPort: Int) -> String {
+        let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
+        var tags: [String: String] = [:]
+        var groupOutbounds: [[String: Any]] = []
+        for item in plan.resolved {
+            tags[item.name] = item.tag
+            groupOutbounds.append(outbound(item.node, tag: item.tag))
+        }
         let dnsDirect = settings.dnsDirect.isEmpty ? "https://223.5.5.5/dns-query" : settings.dnsDirect
         let dnsProxy = settings.dnsProxy.isEmpty ? "https://1.1.1.1/dns-query" : settings.dnsProxy
 
@@ -197,7 +331,7 @@ enum ConfigBuilder {
         for rule in rules where !rule.expanded {
             guard let matcher = rule.xrayDomain else { continue }
             if rule.action == "direct" { manualDirect.append(matcher) }
-            else if rule.action == "proxy" { manualProxy.append(matcher) }
+            else if rule.action == "proxy" || rule.action.hasPrefix("group:") { manualProxy.append(matcher) }
         }
 
         var servers: [[String: Any]] = []
@@ -238,6 +372,7 @@ enum ConfigBuilder {
             "inbounds": [inbound],
             "outbounds": [
                 outbound(node),
+            ] + groupOutbounds + [
                 ["tag": "direct", "protocol": "freedom",
                  "streamSettings": ["sockopt": ["domainStrategy": "UseIPv4"]]],
                 ["tag": "dns-out", "protocol": "dns"],
@@ -246,7 +381,7 @@ enum ConfigBuilder {
             ],
             "routing": [
                 "domainStrategy": "IPIfNonMatch",
-                "rules": routingRules(settings, rules: rules),
+                "rules": routingRules(settings, rules: rules, tags: tags),
             ],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),

@@ -102,6 +102,23 @@ enum RuleKind: String {
     case domain, suffix, keyword, cidr, geoip, geosite, match, ruleSet
 }
 
+/// Clash 的节点分组（策略组）：规则里写组名，就按组里选中的节点走。
+struct NodeGroup: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var nodeIDs: [UUID] = []
+    var selectedNodeID: UUID?
+
+    /// 组里真正用的节点：选中的那个；没选或选中的已经删掉就用第一个还在的成员。
+    func selectedNode(in nodes: [Node]) -> Node? {
+        let members = nodes.filter { nodeIDs.contains($0.id) }
+        if let selectedNodeID, let hit = members.first(where: { $0.id == selectedNodeID }) {
+            return hit
+        }
+        return members.first
+    }
+}
+
 struct ManualRule: Hashable {
     var kind: RuleKind
     var value: String
@@ -112,14 +129,23 @@ struct ManualRule: Hashable {
     /// yamabiko 的 [route] rules 行。它的适配器模式（iOS）里：
     /// 地址规则只能 direct（proxy/block 的 cidr 会直接启动失败），
     /// 域名规则三档都行；GEOIP / GEOSITE / MATCH 它不认识。
-    var yamabikoLine: String? {
+    /// lane 给出时用它代替第三栏（分组走 yamabiko 的 [lanes]）。
+    func yamabikoLine(lane: String? = nil) -> String? {
+        let way = lane ?? action
         switch kind {
-        case .domain: return "domain,\(value),\(action)"
-        case .suffix: return "suffix,\(value),\(action)"
-        case .keyword: return "keyword,\(value),\(action)"
-        case .cidr: return action == "direct" ? "cidr,\(value),direct" : nil
+        case .domain: return "domain,\(value),\(way)"
+        case .suffix: return "suffix,\(value),\(way)"
+        case .keyword: return "keyword,\(value),\(way)"
+        case .cidr: return way == "direct" ? "cidr,\(value),direct" : nil
         default: return nil
         }
+    }
+
+    var yamabikoLine: String? { yamabikoLine(lane: nil) }
+
+    /// 规则里写的分组名（action 是 group:<名字> 时）
+    var groupName: String? {
+        action.hasPrefix("group:") ? String(action.dropFirst(6)) : nil
     }
 
     /// Xray 的 domain 匹配串（domain/full/keyword/geosite）
@@ -157,14 +183,16 @@ enum RuleParser {
         }
     }
 
-    /// Clash 里规则最后一栏是策略：DIRECT / REJECT，或者任意一个节点分组的名字
-    /// （Proxy、"自动选择"、"🚀 节点选择" ……）。本地只有一个当前节点，
-    /// 组名一律当 proxy。
+    /// Clash 里规则最后一栏是策略：DIRECT / PROXY / REJECT，或者任意一个节点分组
+    /// 的名字（Proxy、"自动选择"、"🚀 节点选择" ……）。不是这三个词的一律当分组名，
+    /// 记成 group:<名字>；配置里那个组不存在时按 PROXY 走并给出提示。
+    static func groupAction(_ name: String) -> String { "group:" + name }
+
     static func policy(_ text: String) -> String? {
         if let known = action(text) { return known }
         let name = text.trimmingCharacters(in: .whitespaces)
-        if name.isEmpty || name.contains(",") || name.contains(" ") { return nil }
-        return "proxy"
+        if name.isEmpty || name.contains(",") { return nil }
+        return groupAction(name)
     }
 
     static func isIPValue(_ value: String) -> Bool {
@@ -610,6 +638,23 @@ enum LinkCodec {
 }
 
 extension Node {
+    /// 给 yamabiko 多节点配置用的 URI（nodes = ["tsubasa://…"]）。核心的 URI
+    /// 解析器只认 password / transport / obfs / sni 和 #名字，别的参数它不认，
+    /// 所以不能直接复用 link。
+    var tsubasaCoreURI: String {
+        let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+        var query: [String] = []
+        if transport == "tcp" { query.append("transport=tcp") }
+        if obfs { query.append("obfs=tls") }
+        if !sni.isEmpty {
+            let value = sni.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sni
+            query.append("sni=\(value)")
+        }
+        let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
+        return "tsubasa://\(credential)@\(endpoint)"
+            + (query.isEmpty ? "" : "?" + query.joined(separator: "&")) + "#\(hash)"
+    }
+
     /// 分享链接
     var link: String {
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name

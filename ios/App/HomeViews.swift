@@ -10,6 +10,8 @@ struct ContentView: View {
                 .tabItem { Label("主页", systemImage: "bolt.horizontal.circle") }
             NodesView()
                 .tabItem { Label("节点", systemImage: "list.bullet.rectangle") }
+            GroupsView()
+                .tabItem { Label("分组", systemImage: "square.stack.3d.up") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
@@ -125,7 +127,7 @@ struct HomeView: View {
         }
         guard let node = state.activeNode else { return }
         let settings = state.settings
-        Task { await tunnel.connect(node: node, settings: settings) }
+        Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
     }
 
     private func bytes(_ value: Int64) -> String {
@@ -224,7 +226,7 @@ struct NodesView: View {
                         let settings = state.settings
                         Task {
                             try? await Task.sleep(nanoseconds: 1_500_000_000)
-                            await tunnel.connect(node: node, settings: settings)
+                            await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups)
                         }
                     },
                     secondaryButton: .cancel(Text("稍后"))

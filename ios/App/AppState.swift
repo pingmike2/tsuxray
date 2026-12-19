@@ -6,6 +6,7 @@ final class AppState: ObservableObject {
     @Published var nodes: [Node] { didSet { saveNodes() } }
     @Published var settings: Settings { didSet { saveSettings() } }
     @Published var activeNodeID: UUID? { didSet { saveActive() } }
+    @Published var groups: [NodeGroup] { didSet { saveGroups() } }
 
     private let defaults = UserDefaults.standard
 
@@ -29,6 +30,12 @@ final class AppState: ObservableObject {
             activeNodeID = nil
         }
         if activeNodeID == nil { activeNodeID = nodes.first?.id }
+        if let data = UserDefaults.standard.data(forKey: "groups"),
+           let decoded = try? JSONDecoder().decode([NodeGroup].self, from: data) {
+            groups = decoded
+        } else {
+            groups = []
+        }
     }
 
     var activeNode: Node? {
@@ -51,6 +58,7 @@ final class AppState: ObservableObject {
     func remove(_ node: Node) {
         nodes.removeAll { $0.id == node.id }
         if activeNodeID == node.id { activeNodeID = nodes.first?.id }
+        pruneGroups()
     }
 
     private func saveNodes() {
@@ -62,6 +70,23 @@ final class AppState: ObservableObject {
     private func saveSettings() {
         if let data = try? JSONEncoder().encode(settings) {
             defaults.set(data, forKey: "settings")
+        }
+    }
+
+    private func saveGroups() {
+        if let data = try? JSONEncoder().encode(groups) {
+            defaults.set(data, forKey: "groups")
+        }
+    }
+
+    /// 节点删掉时把它从分组里摘掉
+    func pruneGroups() {
+        let alive = Set(nodes.map { $0.id })
+        for index in groups.indices {
+            groups[index].nodeIDs.removeAll { !alive.contains($0) }
+            if let selected = groups[index].selectedNodeID, !alive.contains(selected) {
+                groups[index].selectedNodeID = nil
+            }
         }
     }
 
