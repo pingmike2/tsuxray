@@ -354,14 +354,52 @@ private struct Wanted: Decodable {
     }
 }
 
-/// 适配器，核心往这里写包
+/// 适配器，核心往这里写包。
+/// 一次 writePackets 一个包很慢（每个包一次系统调用 + 一次分配），
+/// 所以攒一批（24 个包或 48KB，最多等 2ms）一起交给系统。
 private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
     weak var flow: NEPacketTunnelFlow?
 
+    private let lock = NSLock()
+    private var pending: [Data] = []
+    private var protocols: [NSNumber] = []
+    private var pendingBytes = 0
+    private var timer: DispatchSourceTimer?
+
+    override init() {
+        super.init()
+        let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
+        source.schedule(deadline: .now() + .milliseconds(2), repeating: .milliseconds(2))
+        source.setEventHandler { [weak self] in self?.flush() }
+        source.resume()
+        timer = source
+    }
+
+    deinit {
+        timer?.cancel()
+    }
+
     func writePacket(_ packet: Data?) {
-        guard let packet, !packet.isEmpty, let flow else { return }
-        let copy = packet.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-        let family = (copy[copy.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET
-        flow.writePackets([copy], withProtocols: [NSNumber(value: family)])
+        guard let packet, !packet.isEmpty else { return }
+        lock.lock()
+        pending.append(packet)
+        protocols.append(NSNumber(value: (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET))
+        pendingBytes += packet.count
+        let full = pending.count >= 24 || pendingBytes >= 48 * 1024
+        lock.unlock()
+        if full { flush() }
+    }
+
+    /// 定时器每 2ms 调一次，避免孤零零的包（比如 DNS 应答）被压着。
+    private func flush() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !pending.isEmpty, let flow else { return }
+        let packets = pending
+        let families = protocols
+        pending.removeAll(keepingCapacity: true)
+        protocols.removeAll(keepingCapacity: true)
+        pendingBytes = 0
+        flow.writePackets(packets, withProtocols: families)
     }
 }

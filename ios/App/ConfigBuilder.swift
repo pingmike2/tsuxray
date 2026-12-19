@@ -286,26 +286,57 @@ enum ConfigBuilder {
         if settings.ipv6Mode != 2 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
         }
+
+        // 相邻、同目标、同类（域名 / IP）的规则合成一条：一条 5000 个 CIDR 的规则
+        // 只有一次集合查找，5000 条一条一个 CIDR 的规则每条连接都要顺序扫 5000 次。
+        // 同目标时域名/IP 两类的相对顺序无所谓，换目标才落盘，所以语义和逐条写一致。
+        var pendingTarget: String?
+        var pendingDomains: [String] = []
+        var pendingIPs: [String] = []
+        var seenDomains = Set<String>()
+        var seenIPs = Set<String>()
+
+        func flushPending() {
+            guard let target = pendingTarget else { return }
+            if !pendingDomains.isEmpty {
+                out.append(["type": "field", "outboundTag": target, "domain": pendingDomains])
+            }
+            if !pendingIPs.isEmpty {
+                out.append(["type": "field", "outboundTag": target, "ip": pendingIPs])
+            }
+            pendingTarget = nil
+            pendingDomains = []
+            pendingIPs = []
+            seenDomains.removeAll()
+            seenIPs.removeAll()
+        }
+
         var hasMatch = false
         for rule in rules {
             // 规则指向分组时出站是那个分组的 outbound；组没建/没节点就退回 PROXY。
             let target = rule.groupName.flatMap { tags[$0] } ?? rule.action
-            var entry: [String: Any] = ["type": "field", "outboundTag": target]
             switch rule.kind {
             case .domain, .suffix, .keyword, .geosite:
-                if let matcher = rule.xrayDomain { entry["domain"] = [matcher] }
+                guard let matcher = rule.xrayDomain else { continue }
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenDomains.insert(matcher).inserted { pendingDomains.append(matcher) }
             case .geoip:
-                entry["ip"] = ["geoip:\(rule.value)"]
+                let value = "geoip:\(rule.value)"
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenIPs.insert(value).inserted { pendingIPs.append(value) }
             case .cidr:
-                entry["ip"] = [rule.value]
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenIPs.insert(rule.value).inserted { pendingIPs.append(rule.value) }
             case .match:
-                entry["network"] = "tcp,udp"
+                flushPending()
+                out.append(["type": "field", "network": "tcp,udp", "outboundTag": target])
                 hasMatch = true
             case .ruleSet:
                 continue   // 已经在 RuleExpander 里展开，没展开的说明缺内容，跳过
             }
-            out.append(entry)
         }
+        flushPending()
+
         if hasMatch { return out }
         if settings.ruleMode == 0 {
             out.append(["type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"])
