@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/Frameworks/TsuxrayCore.xcframework
-          key: core-${{ runner.os }}-${{ hashFiles('ios/core/**') }}
+          key: core-${{ runner.os }}-${{ hashFiles('ios/core/core.go', 'ios/core/go.mod', 'ios/core/go.sum') }}
 
       - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
         if: steps.corecache.outputs.cache-hit != 'true'
