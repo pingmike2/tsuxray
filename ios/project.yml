@@ -1,0 +1,89 @@
+# TsuXray iOS 的 XcodeGen 工程描述：`xcodegen generate` 生成 TsuXray.xcodeproj。
+#
+# 两个 Go 核心（tsubasa 的 yamabiko 与 Xray 的 libXray）合成一个 gomobile
+# framework（Frameworks/TsuxrayCore.xcframework，见 ios/core 与 workflow），
+# 一个进程只能有一个 Go 运行时，所以它们必须一起编进来而不是两个 framework。
+#
+# 不写 team 与签名身份：CI 用 CODE_SIGNING_ALLOWED=NO 编译无签名包，
+# 由 workflow 的打包步骤补 ld 签名（TrollStore / 越狱装）。
+name: TsuXray
+options:
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.9"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Manual
+    ENABLE_BITCODE: NO
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+targets:
+  TsuXray:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+    dependencies:
+      - target: TsuXrayTunnel
+        embed: true
+      - framework: Frameworks/TsuxrayCore.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      - sdk: libresolv.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.bgb.tsuxray
+        CODE_SIGN_ENTITLEMENTS: App/App.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: TsuXray
+        CFBundleShortVersionString: "0.1.9"
+        CFBundleVersion: "1"
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+  TsuXrayTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Tunnel
+      - Tunnel/Assets
+      - Shared
+    dependencies:
+      - framework: Frameworks/TsuxrayCore.xcframework
+        embed: false
+      - framework: Frameworks/HevSocks5Tunnel.xcframework
+        embed: false
+      - sdk: NetworkExtension.framework
+      - sdk: libresolv.tbd
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.bgb.tsuxray.tunnel
+        CODE_SIGN_ENTITLEMENTS: Tunnel/Tunnel.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Tunnel/Bridging-Header.h
+    info:
+      path: Tunnel/Info.plist
+      properties:
+        CFBundleDisplayName: TsuXray Tunnel
+        CFBundleShortVersionString: "0.1.9"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+schemes:
+  TsuXray:
+    build:
+      targets:
+        TsuXray: all
+        TsuXrayTunnel: all
+    archive:
+      customArchiveName: TsuXray

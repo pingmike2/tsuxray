@@ -1,0 +1,125 @@
+name: ios
+
+# TsuXray 的 iOS 版：两个 Go 核心（tsubasa 的 yamabiko、Xray 的 libXray）编进一个
+# gomobile framework，Swift 的 App 与打包隧道扩展围绕它编译，产出无签名 IPA 并发
+# 到 Releases（TrollStore / 越狱自签安装）。
+#
+# 只在编译相关的东西变了或手动触发时构建：文档、README 改动不烧 runner 分钟。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOMOD_VERSION: v0.0.0-20261011034528-197770444867
+  HEV_VERSION: 5.20.0
+  XRAY_VERSION: v26.11.9
+  APP_NAME: TsuXray
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ios/core/go.mod
+          cache-dependency-path: ios/core/go.sum
+
+      - name: 核心自测（tsubasa 起停 / Xray 起停）
+        working-directory: ios/core
+        run: go test -timeout 200s ./...
+
+      - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
+        working-directory: ios/core
+        run: |
+          set -euo pipefail
+          go install "golang.org/x/mobile/cmd/gomobile@${GOMOD_VERSION}"
+          go install "golang.org/x/mobile/cmd/gobind@${GOMOD_VERSION}"
+          GOBIN="$(go env GOPATH)/bin"
+          "$GOBIN/gomobile" init
+          mkdir -p ../Frameworks
+          "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 -prefix Tsu \
+            -o ../Frameworks/TsuxrayCore.xcframework .
+          du -sh ../Frameworks/TsuxrayCore.xcframework
+
+      - name: tun2socks 与 geodata
+        run: |
+          set -euo pipefail
+          mkdir -p ios/Frameworks ios/Tunnel/Assets
+          curl -fsSL -o /tmp/hev.zip \
+            "https://github.com/EbrahimTahernejad/Tun2SocksKit/releases/download/${HEV_VERSION}/HevSocks5Tunnel.xcframework.zip"
+          unzip -q -o /tmp/hev.zip -d ios/Frameworks
+          curl -fsSL -o /tmp/xray.zip \
+            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-android-arm64-v8a.zip"
+          unzip -q -o /tmp/xray.zip geoip.dat geosite.dat -d ios/Tunnel/Assets
+          ls -la ios/Frameworks ios/Tunnel/Assets
+
+      - name: 生成工程并无签名编译
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project TsuXray.xcodeproj -scheme TsuXray -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee /tmp/xcodebuild.log | tail -40
+
+      - name: 打包 IPA（ldid 伪签名，含隧道扩展的 VPN 权限）
+        id: package
+        run: |
+          set -euo pipefail
+          APP="ios/build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "$APP/PlugIns/TsuXrayTunnel.appex" || { echo "没有隧道扩展"; ls -R "$APP"; exit 1; }
+          brew install ldid
+          ldid -Sios/App/App.entitlements "$APP/${APP_NAME}"
+          ldid -Sios/Tunnel/Tunnel.entitlements "$APP/PlugIns/TsuXrayTunnel.appex/TsuXrayTunnel"
+          find "$APP" -name "*.dylib" -o -name "*.framework" -type d | while read -r item; do
+            if [ -d "$item" ]; then
+              name=$(basename "$item" .framework)
+              [ -f "$item/$name" ] && ldid -S "$item/$name" || true
+            else
+              ldid -S "$item" || true
+            fi
+          done
+          rm -rf Payload "${APP_NAME}.ipa"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "${APP_NAME}.ipa" Payload
+          ls -lh "${APP_NAME}.ipa"
+          echo "ipa=${APP_NAME}.ipa" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TsuXray-ipa
+          path: TsuXray.ipa
+
+      - name: 发到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="ios-v0.1.9"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" TsuXray.ipa \
+            --title "TsuXray iOS ${TAG}" \
+            --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
+
+          - 两种节点：tsubasa 隧道（yamabiko 核心直喂适配器）与普通节点（Xray-core + hev-socks5-tunnel）
+          - iOS 15.0+，arm64
+          - 安装后首次连接需要在设置里允许 VPN 配置
+          - 构建：$(date -u +%Y-%m-%dT%H:%M:%SZ) / ${GITHUB_SHA::7}"
