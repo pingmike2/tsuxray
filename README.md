@@ -18,6 +18,18 @@ tsubasa 是两台自己机器之间的 UDP 抗丢包隧道：FEC 前向纠错补
 
 - 官方桌面客户端 yamabiko（Windows / macOS / Linux）：https://github.com/AFK-in-RL/yamabiko
 
+## iOS 客户端（本仓库 ios/）
+
+iOS 15.0+ 重构版，与安卓同一套节点与分流：tsubasa 隧道（yamabiko 核心适配器模式直喂系统适配器）
+与普通节点（Xray-core 进程内 SOCKS 入站 + hev-socks5-tunnel）。CI（`.github/workflows/ios.yml`）
+在 macOS runner 上编出无签名 IPA 并发到 Releases：
+
+## 📥 下载 iOS 安装包 (latest)
+
+## https://github.com/pingmike2/tsuxray/releases/latest
+
+无签名包，TrollStore / 越狱自签安装；结构对应、与上游的差异、已知限制见 [docs/ios.md](docs/ios.md)。
+
 ## 功能
 
 - 双模式：tsubasa 集成 TUN 直喂；普通节点 Xray + hev TUN，TUN 开关只管普通节点
