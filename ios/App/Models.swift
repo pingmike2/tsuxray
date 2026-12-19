@@ -136,7 +136,11 @@ struct ManualRule: Hashable {
         case .domain: return "domain,\(value),\(way)"
         case .suffix: return "suffix,\(value),\(way)"
         case .keyword: return "keyword,\(value),\(way)"
-        case .cidr: return way == "direct" ? "cidr,\(value),direct" : nil
+        case .cidr:
+            // 适配器模式下核心只吃 IPv4 直连网段（"::/127" 会报 not an IPv4 prefix），
+            // IPv6 由 route.ipv6 统一处理；GEOIP/CNCIDR 规则集里带的 v6 段直接跳过。
+            if value.contains(":") { return nil }
+            return way == "direct" ? "cidr,\(value),direct" : nil
         default: return nil
         }
     }

@@ -163,8 +163,13 @@ enum ConfigBuilder {
         out += "\n[route]\n"
         out += "ipv6 = \"\(settings.ipv6Mode == 2 ? "direct" : "block")\"\n"
         out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
-        // yamabiko 只认 domain/suffix/keyword/cidr，适配器模式下 cidr 只能 direct
-        let goLines = rules.compactMap { $0.yamabikoLine }
+        // yamabiko 只认 domain/suffix/keyword/cidr，适配器模式下 cidr 只能 direct；
+        // 规则指向分组（group:名字）但这次没走多节点路径时（组没建/没选节点）按 proxy 走，
+        // 不然核心会因为不认识的第三栏拒绝整份配置。
+        let goLines = rules.compactMap { rule -> String? in
+            if rule.groupName != nil { return rule.yamabikoLine(lane: "proxy") }
+            return rule.yamabikoLine(lane: nil)
+        }
         if !goLines.isEmpty {
             let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
             out += "rules = [\(lines)]\n"
