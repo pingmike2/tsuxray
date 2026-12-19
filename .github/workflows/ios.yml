@@ -43,7 +43,15 @@ jobs:
         working-directory: ios/core
         run: go test -timeout 200s ./...
 
+      - name: 核心 framework 缓存
+        id: corecache
+        uses: actions/cache@v4
+        with:
+          path: ios/Frameworks/TsuxrayCore.xcframework
+          key: core-${{ runner.os }}-${{ hashFiles('ios/core/**') }}
+
       - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
+        if: steps.corecache.outputs.cache-hit != 'true'
         working-directory: ios/core
         run: |
           set -euo pipefail
@@ -77,7 +85,7 @@ jobs:
           xcodebuild -project TsuXray.xcodeproj -scheme TsuXray -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee /tmp/xcodebuild.log | tail -40
+            build
 
       - name: 打包 IPA（ldid 伪签名，含隧道扩展的 VPN 权限）
         id: package
