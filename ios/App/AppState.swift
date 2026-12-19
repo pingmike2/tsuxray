@@ -29,13 +29,13 @@ final class AppState: ObservableObject {
         } else {
             activeNodeID = nil
         }
-        if activeNodeID == nil { activeNodeID = nodes.first?.id }
         if let data = UserDefaults.standard.data(forKey: "groups"),
            let decoded = try? JSONDecoder().decode([NodeGroup].self, from: data) {
             groups = decoded
         } else {
             groups = []
         }
+        if activeNodeID == nil { activeNodeID = nodes.first?.id }
     }
 
     var activeNode: Node? {
