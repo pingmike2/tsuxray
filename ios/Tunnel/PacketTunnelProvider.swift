@@ -355,7 +355,7 @@ private struct Wanted: Decodable {
 }
 
 /// 适配器，核心往这里写包
-private final class Adapter: NSObject, TsuxrayPacketFlow {
+private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
     weak var flow: NEPacketTunnelFlow?
 
     func writePacket(_ packet: Data?) {
