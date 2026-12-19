@@ -39,8 +39,10 @@ enum ConfigBuilder {
         out += "\n[route]\n"
         out += "ipv6 = \"\(settings.ipv6Mode == 2 ? "direct" : "block")\"\n"
         out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
-        if !rules.isEmpty {
-            let lines = rules.map { "\"\(tomlEscape($0.goLine))\"" }.joined(separator: ", ")
+        // yamabiko 只认 domain/suffix/keyword/cidr，适配器模式下 cidr 只能 direct
+        let goLines = rules.compactMap { $0.yamabikoLine }
+        if !goLines.isEmpty {
+            let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
             out += "rules = [\(lines)]\n"
         }
         // 全局直连（ruleMode == 2）在 App 侧就不连 VPN，不走到这里。
@@ -145,25 +147,35 @@ enum ConfigBuilder {
         return out
     }
 
+    /// Clash 规则的顺序就是匹配顺序（先命中先用）；IPv6 禁止规则放在最前。
+    /// 有 MATCH 时它就是兜底，不再追加模式默认规则。
     static func routingRules(_ settings: Settings, rules: [ManualRule]) -> [[String: Any]] {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
+        if settings.ipv6Mode != 2 {
+            out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
+        }
+        var hasMatch = false
         for rule in rules {
             var entry: [String: Any] = ["type": "field", "outboundTag": rule.action]
-            if rule.isIP {
-                entry["ip"] = [rule.value.contains("/") ? rule.value : "\(rule.value)/\(rule.value.contains(":") ? 128 : 32)"]
-            } else {
-                entry["domain"] = ["domain:\(rule.value)"]
+            switch rule.kind {
+            case .domain, .suffix, .keyword, .geosite:
+                if let matcher = rule.xrayDomain { entry["domain"] = [matcher] }
+            case .geoip:
+                entry["ip"] = ["geoip:\(rule.value)"]
+            case .cidr:
+                entry["ip"] = [rule.value]
+            case .match:
+                entry["network"] = "tcp,udp"
+                hasMatch = true
             }
             out.append(entry)
         }
+        if hasMatch { return out }
         if settings.ruleMode == 0 {
             out.append(["type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"])
             out.append(["type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"])
-        }
-        if settings.ipv6Mode != 2 {
-            out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
         }
         if settings.ruleMode == 2 {
             out.append(["type": "field", "network": "tcp,udp", "outboundTag": "direct"])
@@ -180,9 +192,10 @@ enum ConfigBuilder {
 
         var manualDirect: [String] = []
         var manualProxy: [String] = []
-        for rule in rules where !rule.isIP {
-            if rule.action == "direct" { manualDirect.append("domain:\(rule.value)") }
-            else { manualProxy.append("domain:\(rule.value)") }
+        for rule in rules {
+            guard let matcher = rule.xrayDomain else { continue }
+            if rule.action == "direct" { manualDirect.append(matcher) }
+            else if rule.action == "proxy" { manualProxy.append(matcher) }
         }
 
         var servers: [[String: Any]] = []

@@ -76,23 +76,61 @@ struct Settings: Codable {
     static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许"]
 }
 
-// MARK: - 手动分流规则
+// MARK: - 手动分流规则（Clash 语法）
+
+enum RuleKind: String {
+    case domain, suffix, keyword, cidr, geoip, geosite, match
+}
 
 struct ManualRule: Hashable {
-    var action: String   // direct / proxy / block
-    var isIP: Bool
+    var kind: RuleKind
     var value: String
+    var action: String     // direct / proxy / block
+    var noResolve: Bool = false
 
-    /// yamabiko 的 [route] rules 行格式
-    var goLine: String { (isIP ? "cidr," : "suffix,") + value + "," + action }
+    /// yamabiko 的 [route] rules 行。它的适配器模式（iOS）里：
+    /// 地址规则只能 direct（proxy/block 的 cidr 会直接启动失败），
+    /// 域名规则三档都行；GEOIP / GEOSITE / MATCH 它不认识。
+    var yamabikoLine: String? {
+        switch kind {
+        case .domain: return "domain,\(value),\(action)"
+        case .suffix: return "suffix,\(value),\(action)"
+        case .keyword: return "keyword,\(value),\(action)"
+        case .cidr: return action == "direct" ? "cidr,\(value),direct" : nil
+        default: return nil
+        }
+    }
+
+    /// Xray 的 domain 匹配串（domain/full/keyword/geosite）
+    var xrayDomain: String? {
+        switch kind {
+        case .domain: return "full:\(value)"
+        case .suffix: return "domain:\(value)"
+        case .keyword: return "keyword:\(value)"
+        case .geosite: return "geosite:\(value)"
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch kind {
+        case .domain: return "DOMAIN,\(value) → \(action)"
+        case .suffix: return "DOMAIN-SUFFIX,\(value) → \(action)"
+        case .keyword: return "DOMAIN-KEYWORD,\(value) → \(action)"
+        case .cidr: return "IP-CIDR,\(value) → \(action)"
+        case .geoip: return "GEOIP,\(value) → \(action)"
+        case .geosite: return "GEOSITE,\(value) → \(action)"
+        case .match: return "MATCH → \(action)"
+        }
+    }
 }
 
 enum RuleParser {
     static func action(_ text: String) -> String? {
-        switch text.lowercased() {
-        case "direct", "直连": return "direct"
-        case "proxy", "代理": return "proxy"
-        case "block", "reject", "拦截", "拒绝": return "block"
+        switch text.uppercased() {
+        case "DIRECT", "直连": return "direct"
+        case "PROXY", "代理": return "proxy"
+        case "BLOCK", "REJECT", "拦截", "拒绝": return "block"
         default: return nil
         }
     }
@@ -105,48 +143,105 @@ enum RuleParser {
         return inet_pton(AF_INET6, v, &addr6) == 1
     }
 
-    /// 也认官方写法 suffix,域名,direct 与 cidr,网段,block
+    private static func fail(_ number: Int, _ line: String, _ why: String = "格式不对") -> NSError {
+        NSError(domain: "TsuXray", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "第 \(number) 行\(why): \(line)",
+        ])
+    }
+
+    /// Clash 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / IP-CIDR6 /
+    /// GEOIP / GEOSITE / MATCH，动作 DIRECT / PROXY / REJECT，可带 no-resolve），
+    /// 也认旧写法 suffix,域名,direct、cidr,网段,block、direct 域名。
     static func parse(_ text: String) throws -> [ManualRule] {
         var out: [ManualRule] = []
         var seen = Set<String>()
         for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             let line = String(raw).trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            var actionText: String?
-            var value: String?
-            if line.contains(",") {
-                let parts = line.split(separator: ",", omittingEmptySubsequences: false)
-                    .map { String($0).trimmingCharacters(in: .whitespaces) }
-                if parts.count == 3 {
-                    let kind = parts[0].lowercased()
-                    if ["suffix", "domain", "domain-suffix", "cidr", "ip", "ip-cidr"].contains(kind) {
-                        value = parts[1]
-                        actionText = action(parts[2])
-                    } else if let a = action(parts[0]) {
-                        actionText = a
-                        value = parts[1]
-                    }
-                } else if parts.count == 2 {
-                    actionText = action(parts[0]) ?? action(parts[1])
-                    value = action(parts[0]) != nil ? parts[1] : parts[0]
-                }
-            } else {
-                let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                    .map(String.init)
-                if parts.count == 2 {
-                    actionText = action(parts[0]) ?? action(parts[1])
-                    value = action(parts[0]) != nil ? parts[1] : parts[0]
-                }
-            }
-            guard let actionText, let value, !value.isEmpty else {
-                throw NSError(domain: "TsuXray", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "第 \(index + 1) 行格式不对: \(line)",
-                ])
-            }
-            let rule = ManualRule(action: actionText, isIP: isIPValue(value), value: value)
-            if seen.insert(rule.goLine).inserted { out.append(rule) }
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
+            let rule = try parseLine(line, number: index + 1)
+            let key = "\(rule.kind.rawValue),\(rule.value),\(rule.action)"
+            if seen.insert(key).inserted { out.append(rule) }
         }
         return out
+    }
+
+    private static func parseLine(_ line: String, number: Int) throws -> ManualRule {
+        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        let head = parts.first?.uppercased() ?? ""
+
+        switch head {
+        case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: act)
+
+        case "IP-CIDR", "IP-CIDR6":
+            guard parts.count >= 3, let act = action(parts[2]) else { throw fail(number, line) }
+            var value = parts[1]
+            guard isIPValue(value) else { throw fail(number, line, "的地址不对") }
+            if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
+            let noResolve = parts.count > 3 && parts[3].uppercased().contains("NO-RESOLVE")
+            return ManualRule(kind: .cidr, value: value, action: act, noResolve: noResolve)
+
+        case "GEOIP":
+            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: act)
+
+        case "GEOSITE":
+            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: act)
+
+        case "MATCH":
+            guard parts.count >= 2, let act = action(parts[1]) else { throw fail(number, line) }
+            return ManualRule(kind: .match, value: "", action: act)
+
+        case "RULE-SET", "PROCESS-NAME", "PROCESS-PATH", "SRC-IP-CIDR", "SRC-PORT", "DST-PORT",
+             "AND", "OR", "NOT", "SUB-RULE", "IP-ASN", "SRC-GEOIP", "DST-GEOIP":
+            throw fail(number, line, "的规则项 \(head) 还没支持")
+
+        default:
+            break
+        }
+
+        // 旧写法：kind,value,action / action value / value action
+        var actionText: String?
+        var value: String?
+        if line.contains(",") {
+            if parts.count == 3 {
+                let kind = parts[0].lowercased()
+                if ["suffix", "domain", "full", "domain-suffix", "keyword", "domain-keyword",
+                    "cidr", "ip", "ip-cidr"].contains(kind) {
+                    value = parts[1]
+                    actionText = action(parts[2])
+                } else if let a = action(parts[0]) {
+                    actionText = a
+                    value = parts[1]
+                }
+            } else if parts.count == 2 {
+                actionText = action(parts[0]) ?? action(parts[1])
+                value = action(parts[0]) != nil ? parts[1] : parts[0]
+            }
+        } else {
+            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            if words.count == 2 {
+                actionText = action(words[0]) ?? action(words[1])
+                value = action(words[0]) != nil ? words[1] : words[0]
+            }
+        }
+        guard let actionText, let value, !value.isEmpty else { throw fail(number, line) }
+        if isIPValue(value) {
+            var cidr = value
+            if !cidr.contains("/") { cidr += cidr.contains(":") ? "/128" : "/32" }
+            return ManualRule(kind: .cidr, value: cidr, action: actionText)
+        }
+        return ManualRule(kind: .suffix, value: value.lowercased(), action: actionText)
     }
 }
 

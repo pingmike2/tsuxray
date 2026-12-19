@@ -177,8 +177,21 @@ struct SettingsView: View {
                     }
                 }
 
-                Section(header: Text("手动分流规则（每行一条）"),
-                        footer: Text("suffix,域名,direct | cidr,1.2.3.0/24,block | direct 域名。动作为 direct / proxy / block。")) {
+                Section(header: Text("手动分流规则（Clash 语法，每行一条）"),
+                        footer: Text("""
+                        DOMAIN,example.com,DIRECT
+                        DOMAIN-SUFFIX,example.com,PROXY
+                        DOMAIN-KEYWORD,ads,REJECT
+                        IP-CIDR,1.2.3.0/24,DIRECT[,no-resolve]
+                        IP-CIDR6,2400::/12,DIRECT
+                        GEOIP,CN,DIRECT
+                        GEOSITE,category-ads-all,REJECT
+                        MATCH,PROXY（兜底）
+                        动作 DIRECT / PROXY / REJECT。从上往下先命中先用。
+                        旧写法 suffix,域名,direct / cidr,网段,block 也认。
+                        GEOIP / GEOSITE / MATCH 只对普通节点（Xray）生效；tsubasa 核心只认
+                        DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD 与「直连」的 IP-CIDR。
+                        """)) {
                     TextEditor(text: $state.settings.manualRules)
                         .frame(minHeight: 120)
                         .font(.system(.footnote, design: .monospaced))

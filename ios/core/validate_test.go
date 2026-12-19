@@ -66,7 +66,7 @@ tcp = true
 [route]
 ipv6 = "block"
 china-direct = true
-rules = ["suffix,blocked.example,block", "cidr,198.51.100.0/24,direct"]
+rules = ["domain,full.example,direct", "suffix,blocked.example,block", "keyword,tracker,block", "cidr,198.51.100.0/24,direct"]
 `, srvConn.LocalAddr(), password)
 
 	keys, err := DeriveTsubasaKeys(config)
@@ -136,11 +136,14 @@ func TestSwiftXrayConfigIsAccepted(t *testing.T) {
     "domainStrategy": "IPIfNonMatch",
     "rules": [
       {"outboundTag":"dns-out","port":"53","type":"field"},
+      {"ip":["::/0"],"outboundTag":"block","type":"field"},
+      {"domain":["full:full.example"],"outboundTag":"direct","type":"field"},
       {"domain":["domain:blocked.example"],"outboundTag":"block","type":"field"},
-      {"ip":["198.51.100.0/24"],"outboundTag":"direct","type":"field"},
-      {"domain":["geosite:cn"],"outboundTag":"direct","type":"field"},
+      {"domain":["keyword:tracker"],"outboundTag":"block","type":"field"},
+      {"domain":["geosite:category-ads-all"],"outboundTag":"block","type":"field"},
       {"ip":["geoip:cn"],"outboundTag":"direct","type":"field"},
-      {"ip":["::/0"],"outboundTag":"block","type":"field"}
+      {"ip":["198.51.100.0/24"],"outboundTag":"direct","type":"field"},
+      {"domain":["geosite:cn"],"outboundTag":"direct","type":"field"}
     ]
   }
 }`, port, backendPort)
