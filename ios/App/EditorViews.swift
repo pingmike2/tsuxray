@@ -177,26 +177,15 @@ struct SettingsView: View {
                     }
                 }
 
-                Section(header: Text("手动分流规则（Clash 语法，每行一条）"),
-                        footer: Text("""
-                        DOMAIN,example.com,DIRECT
-                        DOMAIN-SUFFIX,example.com,PROXY
-                        DOMAIN-KEYWORD,ads,REJECT
-                        IP-CIDR,1.2.3.0/24,DIRECT[,no-resolve]
-                        IP-CIDR6,2400::/12,DIRECT
-                        GEOIP,CN,DIRECT
-                        GEOSITE,category-ads-all,REJECT
-                        MATCH,PROXY（兜底）
-                        动作 DIRECT / PROXY / REJECT。从上往下先命中先用。
-                        旧写法 suffix,域名,direct / cidr,网段,block 也认。
-                        GEOIP / GEOSITE / MATCH 只对普通节点（Xray）生效；tsubasa 核心只认
-                        DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD 与「直连」的 IP-CIDR。
-                        """)) {
-                    TextEditor(text: $state.settings.manualRules)
-                        .frame(minHeight: 120)
-                        .font(.system(.footnote, design: .monospaced))
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
+                Section(header: Text("分流规则（Clash 语法 / 在线规则）")) {
+                    NavigationLink(destination: RulesView()) {
+                        HStack {
+                            Text("规则与在线规则")
+                            Spacer()
+                            Text("\(ruleCountText)")
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
 
                 Section(header: Text("DNS（仅普通节点用）")) {
@@ -221,5 +210,15 @@ struct SettingsView: View {
             .navigationTitle("设置")
         }
         .navigationViewStyle(.stack)
+    }
+
+    /// 规则行数 + 在线规则数，给入口一个概览
+    private var ruleCountText: String {
+        let lines = state.settings.manualRules
+            .split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") }
+            .count
+        let providers = state.settings.providers.count
+        return providers > 0 ? "\(lines) 行 · \(providers) 个在线规则" : "\(lines) 行"
     }
 }

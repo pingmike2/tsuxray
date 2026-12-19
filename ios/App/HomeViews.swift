@@ -93,6 +93,10 @@ struct HomeView: View {
                     if let problem = tunnel.problem {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
+                    if !tunnel.warnings.isEmpty {
+                        Text(tunnel.warnings.joined(separator: "\n"))
+                            .font(.caption).foregroundColor(.orange)
+                    }
                 }
 
                 Section {

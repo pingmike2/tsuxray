@@ -66,20 +66,40 @@ struct Node: Codable, Identifiable, Hashable {
 struct Settings: Codable {
     var ruleMode: Int = 0        // 0 国内直连 / 1 全局代理 / 2 全局直连
     var ipv6Mode: Int = 0        // 0 自动(逼回 IPv4) / 1 禁止 / 2 允许
-    var manualRules: String = "" // 每行一条: suffix,域名,direct / cidr,网段,block
+    var manualRules: String = "" // Clash 语法规则，每行一条
     var dnsDirect: String = "https://223.5.5.5/dns-query"
     var dnsProxy: String = "https://1.1.1.1/dns-query"
     var fecTarget: String = "0.0005"
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
+    var providers: [RuleProvider] = []   // Clash rule-providers
 
     static let ruleModes = ["国内直连", "全局代理", "全局直连"]
     static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许"]
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, logLevel, providers
+    }
+
+    // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ruleMode = try c.decodeIfPresent(Int.self, forKey: .ruleMode) ?? 0
+        ipv6Mode = try c.decodeIfPresent(Int.self, forKey: .ipv6Mode) ?? 0
+        manualRules = try c.decodeIfPresent(String.self, forKey: .manualRules) ?? ""
+        dnsDirect = try c.decodeIfPresent(String.self, forKey: .dnsDirect) ?? "https://223.5.5.5/dns-query"
+        dnsProxy = try c.decodeIfPresent(String.self, forKey: .dnsProxy) ?? "https://1.1.1.1/dns-query"
+        fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
+        logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
+        providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
+    }
 }
 
 // MARK: - 手动分流规则（Clash 语法）
 
 enum RuleKind: String {
-    case domain, suffix, keyword, cidr, geoip, geosite, match
+    case domain, suffix, keyword, cidr, geoip, geosite, match, ruleSet
 }
 
 struct ManualRule: Hashable {
@@ -87,6 +107,7 @@ struct ManualRule: Hashable {
     var value: String
     var action: String     // direct / proxy / block
     var noResolve: Bool = false
+    var expanded: Bool = false   // 来自 RULE-SET 展开的规则（不放进 DNS 的域名表）
 
     /// yamabiko 的 [route] rules 行。它的适配器模式（iOS）里：
     /// 地址规则只能 direct（proxy/block 的 cidr 会直接启动失败），
@@ -121,6 +142,7 @@ struct ManualRule: Hashable {
         case .geoip: return "GEOIP,\(value) → \(action)"
         case .geosite: return "GEOSITE,\(value) → \(action)"
         case .match: return "MATCH → \(action)"
+        case .ruleSet: return "RULE-SET,\(value) → \(action)"
         }
     }
 }
@@ -133,6 +155,16 @@ enum RuleParser {
         case "BLOCK", "REJECT", "拦截", "拒绝": return "block"
         default: return nil
         }
+    }
+
+    /// Clash 里规则最后一栏是策略：DIRECT / REJECT，或者任意一个节点分组的名字
+    /// （Proxy、"自动选择"、"🚀 节点选择" ……）。本地只有一个当前节点，
+    /// 组名一律当 proxy。
+    static func policy(_ text: String) -> String? {
+        if let known = action(text) { return known }
+        let name = text.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name.contains(",") || name.contains(" ") { return nil }
+        return "proxy"
     }
 
     static func isIPValue(_ value: String) -> Bool {
@@ -165,21 +197,21 @@ enum RuleParser {
         return out
     }
 
-    private static func parseLine(_ line: String, number: Int) throws -> ManualRule {
+    static func parseLine(_ line: String, number: Int) throws -> ManualRule {
         let parts = line.split(separator: ",", omittingEmptySubsequences: false)
             .map { String($0).trimmingCharacters(in: .whitespaces) }
         let head = parts.first?.uppercased() ?? ""
 
         switch head {
         case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
-            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
                 throw fail(number, line)
             }
             let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
             return ManualRule(kind: kind, value: parts[1].lowercased(), action: act)
 
         case "IP-CIDR", "IP-CIDR6":
-            guard parts.count >= 3, let act = action(parts[2]) else { throw fail(number, line) }
+            guard parts.count >= 3, let act = policy(parts[2]) else { throw fail(number, line) }
             var value = parts[1]
             guard isIPValue(value) else { throw fail(number, line, "的地址不对") }
             if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
@@ -187,22 +219,28 @@ enum RuleParser {
             return ManualRule(kind: .cidr, value: value, action: act, noResolve: noResolve)
 
         case "GEOIP":
-            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
                 throw fail(number, line)
             }
             return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: act)
 
         case "GEOSITE":
-            guard parts.count >= 3, let act = action(parts[2]), !parts[1].isEmpty else {
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
                 throw fail(number, line)
             }
             return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: act)
 
         case "MATCH":
-            guard parts.count >= 2, let act = action(parts[1]) else { throw fail(number, line) }
+            guard parts.count >= 2, let act = policy(parts[1]) else { throw fail(number, line) }
             return ManualRule(kind: .match, value: "", action: act)
 
-        case "RULE-SET", "PROCESS-NAME", "PROCESS-PATH", "SRC-IP-CIDR", "SRC-PORT", "DST-PORT",
+        case "RULE-SET":
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .ruleSet, value: parts[1], action: act)
+
+        case "PROCESS-NAME", "PROCESS-PATH", "SRC-IP-CIDR", "SRC-PORT", "DST-PORT",
              "AND", "OR", "NOT", "SUB-RULE", "IP-ASN", "SRC-GEOIP", "DST-GEOIP":
             throw fail(number, line, "的规则项 \(head) 还没支持")
 
@@ -242,6 +280,134 @@ enum RuleParser {
             return ManualRule(kind: .cidr, value: cidr, action: actionText)
         }
         return ManualRule(kind: .suffix, value: value.lowercased(), action: actionText)
+    }
+}
+
+// MARK: - Clash rule-providers（在线规则）
+
+struct RuleProvider: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String          // RULE-SET 里用的名字
+    var url: String
+    var behavior: String      // domain / ipcidr / classical
+    var entries: Int = 0      // 最近一次下载的条数
+    var updatedAt: Date?
+}
+
+/// 下载下来的规则内容存在 App 的 Documents/rule-providers/<name>.txt
+enum RuleProviderStore {
+    static var directory: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("rule-providers", isDirectory: true)
+    }
+
+    static func file(_ name: String) -> URL {
+        let safe = name.replacingOccurrences(of: "/", with: "_")
+        return directory.appendingPathComponent(safe + ".txt")
+    }
+
+    static func read(_ name: String) -> String {
+        (try? String(contentsOf: file(name), encoding: .utf8)) ?? ""
+    }
+
+    static func write(_ name: String, _ content: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try content.write(to: file(name), atomically: true, encoding: .utf8)
+    }
+
+    static func remove(_ name: String) {
+        try? FileManager.default.removeItem(at: file(name))
+    }
+
+    static func count(_ content: String) -> Int {
+        content.split(separator: "\n").filter { line in
+            let t = entryLine(String(line))
+            return t != nil
+        }.count
+    }
+
+    /// 把一行规则文件内容洗净：去掉 Clash yaml 的 `- ` 前缀和引号，
+    /// 跳过 payload:、空行与注释。
+    static func entryLine(_ raw: String) -> String? {
+        var line = raw.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        if line.lowercased().hasPrefix("payload:") { return nil }
+        if line.hasPrefix("- ") { line = String(line.dropFirst(2)) }
+        line = line.trimmingCharacters(in: CharacterSet(charactersIn: " '\"\t"))
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        return line
+    }
+}
+
+/// 把 RULE-SET 的行按 providers 展开成具体的规则。
+enum RuleExpander {
+    static let maxPerProvider = 8000
+    static let maxTotal = 20000
+
+    static func expand(_ input: [ManualRule], providers: [RuleProvider])
+        -> (rules: [ManualRule], warnings: [String])
+    {
+        var out: [ManualRule] = []
+        var warnings: [String] = []
+        for rule in input {
+            guard rule.kind == .ruleSet else { out.append(rule); continue }
+            guard let provider = providers.first(where: {
+                $0.name.caseInsensitiveCompare(rule.value) == .orderedSame
+            }) else {
+                warnings.append("RULE-SET \(rule.value): 没有这个在线规则")
+                continue
+            }
+            let content = RuleProviderStore.read(provider.name)
+            let lines = content.split(separator: "\n")
+                .compactMap { RuleProviderStore.entryLine(String($0)) }
+            if lines.isEmpty {
+                warnings.append("RULE-SET \(provider.name): 还没下载规则内容")
+                continue
+            }
+            if lines.count > maxPerProvider {
+                warnings.append("RULE-SET \(provider.name): \(lines.count) 条，超过上限 \(maxPerProvider) 条，已跳过")
+                continue
+            }
+            var added = 0
+            for line in lines {
+                if out.count >= maxTotal {
+                    warnings.append("规则总数超过 \(maxTotal) 条，后面的已忽略")
+                    break
+                }
+                guard let parsed = providerRule(line, behavior: provider.behavior, action: rule.action)
+                else { continue }
+                out.append(parsed)
+                added += 1
+            }
+            _ = added
+        }
+        return (out, warnings)
+    }
+
+    private static func providerRule(_ line: String, behavior: String, action: String) -> ManualRule? {
+        switch behavior.lowercased() {
+        case "domain":
+            var value = line
+            var kind: RuleKind = .suffix
+            if value.hasPrefix("+.") { value = String(value.dropFirst(2)); kind = .suffix }
+            else if value.hasPrefix(".") { value = String(value.dropFirst(1)); kind = .suffix }
+            else if value.hasPrefix("*.") { value = String(value.dropFirst(2)); kind = .suffix }
+            else if value.contains("/") || value.contains(":") || value.contains(" ") { return nil }
+            else { kind = .domain }
+            guard !value.isEmpty else { return nil }
+            return ManualRule(kind: kind, value: value.lowercased(), action: action, expanded: true)
+        case "ipcidr":
+            guard RuleParser.isIPValue(line) else { return nil }
+            var cidr = line
+            if !cidr.contains("/") { cidr += cidr.contains(":") ? "/128" : "/32" }
+            return ManualRule(kind: .cidr, value: cidr, action: action, expanded: true)
+        default: // classical
+            guard let parsed = try? RuleParser.parseLine(line, number: 0) else { return nil }
+            var rule = parsed
+            rule.action = action
+            rule.expanded = true
+            return rule
+        }
     }
 }
 

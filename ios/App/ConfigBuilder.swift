@@ -192,7 +192,7 @@ enum ConfigBuilder {
 
         var manualDirect: [String] = []
         var manualProxy: [String] = []
-        for rule in rules {
+        for rule in rules where !rule.expanded {
             guard let matcher = rule.xrayDomain else { continue }
             if rule.action == "direct" { manualDirect.append(matcher) }
             else if rule.action == "proxy" { manualProxy.append(matcher) }

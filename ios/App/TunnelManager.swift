@@ -12,6 +12,7 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var bytesUp: Int64 = 0
     @Published private(set) var bytesDown: Int64 = 0
     @Published private(set) var activeMode = ""
+    @Published var warnings: [String] = []
 
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
@@ -80,12 +81,18 @@ final class TunnelManager: ObservableObject {
         busy = true
         defer { busy = false }
         problem = nil
+        warnings = []
         log = []
         activeMode = node.isTsubasa ? "tsubasa" : "xray"
 
-        let rules: [ManualRule]
+        var rules: [ManualRule]
         do {
-            rules = try RuleParser.parse(settings.manualRules)
+            let parsed = try RuleParser.parse(settings.manualRules)
+            let expanded = RuleExpander.expand(parsed, providers: settings.providers)
+            rules = expanded.rules
+            if !expanded.warnings.isEmpty {
+                warnings = expanded.warnings
+            }
         } catch {
             problem = error.localizedDescription
             return
