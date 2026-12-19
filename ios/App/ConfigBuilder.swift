@@ -169,6 +169,8 @@ enum ConfigBuilder {
             case .match:
                 entry["network"] = "tcp,udp"
                 hasMatch = true
+            case .ruleSet:
+                continue   // 已经在 RuleExpander 里展开，没展开的说明缺内容，跳过
             }
             out.append(entry)
         }
