@@ -10,7 +10,7 @@
 //
 // Two independently built Go frameworks may not be loaded into one process
 // (Go #18976), so both are linked into this single framework instead.
-package tsuxraycore
+package tsuxray
 
 import (
 	"encoding/json"

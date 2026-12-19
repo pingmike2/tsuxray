@@ -200,8 +200,8 @@ struct SettingsView: View {
                 }
 
                 Section(header: Text("关于")) {
-                    HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuTsubasaVersion())") }
-                    HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuXrayVersion())") }
+                    HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuxrayTsubasaVersion())") }
+                    HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuxrayXrayVersion())") }
                 }
             }
             .navigationTitle("设置")

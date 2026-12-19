@@ -8,8 +8,8 @@ import os
 /// 路由与 DNS，把系统读到的每个包交给 Go 核心，再把核心给出的包写回去。
 ///
 /// 两种节点两条路：
-/// - tsubasa：yamabiko 的适配器模式，包直接喂给核心（TsuStartTsubasa /
-///   TsuInputTsubasaPacket）。
+/// - tsubasa：yamabiko 的适配器模式，包直接喂给核心（TsuxrayStartTsubasa /
+///   TsuxrayInputTsubasaPacket）。
 /// - 普通节点：Xray-core 在本进程里跑一个只监听回环的 SOCKS 入站，适配器的包
 ///   交给 hev-socks5-tunnel（lwIP，C）变成 SOCKS 连接。两者共用一个 Go 运行时
 ///   （只有一个 framework）。
@@ -54,10 +54,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         watch = nil
         DispatchQueue.global(qos: .userInitiated).async {
             if self.mode == "tsubasa" {
-                TsuStopTsubasa()
+                TsuxrayStopTsubasa()
             } else {
                 hev_socks5_tunnel_quit()
-                _ = TsuStopXray()
+                _ = TsuxrayStopXray()
             }
             completionHandler()
         }
@@ -73,11 +73,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         DispatchQueue.global(qos: .userInitiated).async {
             switch request.op {
             case "logs":
-                let body = self.mode == "tsubasa" ? TsuTsubasaLogs() : self.note(nil, read: true)
+                let body = self.mode == "tsubasa" ? TsuxrayTsubasaLogs() : self.note(nil, read: true)
                 completionHandler?(body.data(using: .utf8))
             case "control":
                 if self.mode == "tsubasa" {
-                    let answer = TsuTsubasaControl(request.method, request.target, request.body)
+                    let answer = TsuxrayTsubasaControl(request.method, request.target, request.body)
                     completionHandler?(answer.data(using: .utf8))
                 } else {
                     let answer = TunnelAnswer(status: 200, body: self.note(nil, read: true))
@@ -97,11 +97,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler(problem("没有 tsubasa 配置"))
             return
         }
-        TsuSetMemoryLimit(Shared.memoryLimitMB)
+        TsuxraySetMemoryLimit(Shared.memoryLimitMB)
         // 密码派生要 64 MiB，超过扩展的额度：App 算好交进来。
         if let keys = conf[Shared.keysKey] as? String, !keys.isEmpty {
             var error: NSError?
-            if !TsuPrimeTsubasaKeys(keys, &error) {
+            if !TsuxrayPrimeTsubasaKeys(keys, &error) {
                 log.error("the keys from the application were not taken: \(error?.localizedDescription ?? "?", privacy: .public)")
             }
         }
@@ -111,19 +111,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         DispatchQueue.global(qos: .userInitiated).async {
             var error: NSError?
-            let settings = TsuStartTsubasa(config, state, adapter, &error)
+            let settings = TsuxrayStartTsubasa(config, state, adapter, &error)
             if let error {
                 completionHandler(self.problem(error.localizedDescription))
                 return
             }
             guard let wanted = Wanted(json: settings) else {
-                TsuStopTsubasa()
+                TsuxrayStopTsubasa()
                 completionHandler(self.problem("核心没有给出适配器该有的东西"))
                 return
             }
             self.apply(wanted, outside: wanted.outside) { error in
                 if let error {
-                    TsuStopTsubasa()
+                    TsuxrayStopTsubasa()
                     completionHandler(error)
                     return
                 }
@@ -145,17 +145,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             completionHandler(problem("没有 Xray 配置"))
             return
         }
-        TsuSetMemoryLimit(Shared.memoryLimitMB)
+        TsuxraySetMemoryLimit(Shared.memoryLimitMB)
         // geoip.dat / geosite.dat 在扩展自己的 bundle 里
         let assets = (conf[Shared.assetsKey] as? String) ?? Bundle.main.bundlePath
-        TsuSetAssetDir(assets)
+        TsuxraySetAssetDir(assets)
         DispatchQueue.global(qos: .userInitiated).async {
-            let problem = TsuStartXray(xrayJSON)
+            let problem = TsuxrayStartXray(xrayJSON)
             if !problem.isEmpty {
                 completionHandler(self.problem("Xray 启动失败: \(problem)"))
                 return
             }
-            self.note("Xray 已启动 (版本 \(TsuXrayVersion()))，SOCKS 入站 127.0.0.1:\(socksPort)")
+            self.note("Xray 已启动 (版本 \(TsuxrayXrayVersion()))，SOCKS 入站 127.0.0.1:\(socksPort)")
             self.applyXray(socksPort: socksPort, completionHandler)
         }
     }
@@ -177,13 +177,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
         setTunnelNetworkSettings(settings) { error in
             if let error {
-                _ = TsuStopXray()
+                _ = TsuxrayStopXray()
                 completionHandler(error)
                 return
             }
             let fd = tsx_utun_fd()
             if fd < 0 {
-                _ = TsuStopXray()
+                _ = TsuxrayStopXray()
                 completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
                 return
             }
@@ -281,7 +281,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         packetFlow.readPackets { [weak self] packets, _ in
             guard let self, self.reading else { return }
             for packet in packets {
-                TsuInputTsubasaPacket(packet)
+                TsuxrayInputTsubasaPacket(packet)
             }
             self.read()
         }
@@ -294,12 +294,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         timer.setEventHandler { [weak self] in
             guard let self, self.reading, !self.stopping else { return }
             if self.mode == "tsubasa" {
-                if TsuTsubasaRunning() { return }
-                let why = TsuTsubasaLastError()
+                if TsuxrayTsubasaRunning() { return }
+                let why = TsuxrayTsubasaLastError()
                 self.reading = false
                 self.cancelTunnelWithError(self.problem(why.isEmpty ? "隧道已结束" : why))
             } else {
-                if TsuXrayRunning() { return }
+                if TsuxrayXrayRunning() { return }
                 self.reading = false
                 hev_socks5_tunnel_quit()
                 self.cancelTunnelWithError(self.problem("Xray 核心已结束"))
@@ -355,7 +355,7 @@ private struct Wanted: Decodable {
 }
 
 /// 适配器，核心往这里写包
-private final class Adapter: NSObject, TsuPacketFlow {
+private final class Adapter: NSObject, TsuxrayPacketFlow {
     weak var flow: NEPacketTunnelFlow?
 
     func writePacket(_ packet: Data?) {

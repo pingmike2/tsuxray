@@ -97,7 +97,7 @@ final class TunnelManager: ObservableObject {
             let toml = ConfigBuilder.yamabikoConfig(node: node, settings: settings, rules: rules)
             let derived = await Task.detached(priority: .userInitiated) { () -> (String, String?) in
                 var error: NSError?
-                let keys = TsuDeriveTsubasaKeys(toml, &error)
+                let keys = TsuxrayDeriveTsubasaKeys(toml, &error)
                 return (keys, error?.localizedDescription)
             }.value
             if let failed = derived.1 {
@@ -109,7 +109,7 @@ final class TunnelManager: ObservableObject {
             serverAddress = "tsubasa \(node.endpoint)"
         } else {
             var portError: NSError?
-            let port = TsuFreePorts(1, nil, &portError)
+            let port = TsuxrayFreePorts(1, nil, &portError)
             if let portError {
                 problem = "找不到空闲端口: \(portError.localizedDescription)"
                 return

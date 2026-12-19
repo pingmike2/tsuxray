@@ -52,7 +52,7 @@ jobs:
           GOBIN="$(go env GOPATH)/bin"
           "$GOBIN/gomobile" init
           mkdir -p ../Frameworks
-          "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 -prefix Tsu \
+          "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 \
             -o ../Frameworks/TsuxrayCore.xcframework .
           du -sh ../Frameworks/TsuxrayCore.xcframework
 

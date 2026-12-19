@@ -1,4 +1,4 @@
-package tsuxraycore
+package tsuxray
 
 import (
 	"context"
