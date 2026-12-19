@@ -125,7 +125,7 @@ func TestXrayStartStop(t *testing.T) {
 		_, _ = io.WriteString(w, "hello through xray")
 	}))
 
-	port, err := FreePorts(1, nil)
+	port, err := FreePorts(1)
 	if err != nil {
 		t.Fatalf("FreePorts: %v", err)
 	}

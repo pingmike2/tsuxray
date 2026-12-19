@@ -102,7 +102,7 @@ func TestSwiftXrayConfigIsAccepted(t *testing.T) {
 	defer backend.Close()
 	backendPort := backend.Addr().(*net.TCPAddr).Port
 
-	port, err := FreePorts(1, nil)
+	port, err := FreePorts(1)
 	if err != nil {
 		t.Fatal(err)
 	}

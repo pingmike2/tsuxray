@@ -64,7 +64,18 @@ jobs:
             -o ../Frameworks/TsuxrayCore.xcframework .
           du -sh ../Frameworks/TsuxrayCore.xcframework
 
+      - name: tun2socks 与 geodata 缓存
+        id: assetcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Frameworks/HevSocks5Tunnel.xcframework
+            ios/Tunnel/Assets/geoip.dat
+            ios/Tunnel/Assets/geosite.dat
+          key: assets-${{ runner.os }}-hev${{ env.HEV_VERSION }}-xray${{ env.XRAY_VERSION }}
+
       - name: tun2socks 与 geodata
+        if: steps.assetcache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           mkdir -p ios/Frameworks ios/Tunnel/Assets

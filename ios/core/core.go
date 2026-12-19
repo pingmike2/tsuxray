@@ -168,10 +168,10 @@ func SetAssetDir(dir string) {
 	_ = os.Setenv("XRAY_LOCATION_ASSET", dir)
 }
 
-// FreePorts asks the system for count free loopback ports, to be skipped and
-// in use, so that a fresh SOCKS inbound has a port of its own.
-func FreePorts(count int, exclude []int) (string, error) {
-	data, err := xrayInvoke("getFreePorts", map[string]any{"count": count, "excludePorts": exclude})
+// FreePorts asks the system for a free loopback port for the SOCKS inbound.
+// gomobile only binds []byte slices, so there is no exclude list.
+func FreePorts(count int) (string, error) {
+	data, err := xrayInvoke("getFreePorts", map[string]any{"count": count})
 	if err != nil {
 		return "", err
 	}

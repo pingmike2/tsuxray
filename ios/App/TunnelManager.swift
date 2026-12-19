@@ -109,7 +109,7 @@ final class TunnelManager: ObservableObject {
             serverAddress = "tsubasa \(node.endpoint)"
         } else {
             var portError: NSError?
-            let port = TsuxrayFreePorts(1, nil, &portError)
+            let port = TsuxrayFreePorts(1, &portError)
             if let portError {
                 problem = "找不到空闲端口: \(portError.localizedDescription)"
                 return
