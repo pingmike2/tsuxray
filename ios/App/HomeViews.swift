@@ -46,6 +46,23 @@ struct HomeView: View {
                 }
 
                 Section {
+                    if state.nodes.count > 1 {
+                        Menu {
+                            ForEach(state.nodes) { node in
+                                Button("\(node.title) ‹\(node.typeLabel)›") {
+                                    state.activeNodeID = node.id
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Label("切换节点", systemImage: "arrow.left.arrow.right.circle")
+                                Spacer()
+                                Text(state.activeNode?.title ?? "")
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                     HStack {
                         Text("状态")
                         Spacer()
@@ -146,24 +163,47 @@ struct NodesView: View {
     @State private var showImport = false
     @State private var editing: Node?
     @State private var showNewMenu = false
+    @State private var switchedWhileConnected: Node?
+
+    /// 点一行就把这个节点设为当前节点；正在连着的话给一个"断开并重连"
+    private func select(_ node: Node) {
+        state.activeNodeID = node.id
+        if tunnel.connected || tunnel.connecting {
+            switchedWhileConnected = node
+        }
+    }
 
     var body: some View {
         NavigationView {
             List {
                 ForEach(state.nodes) { node in
-                    Button {
-                        editing = node
-                    } label: {
-                        HStack {
-                            Image(systemName: state.activeNode?.id == node.id
-                                  ? "largecircle.fill.circle" : "circle")
-                                .foregroundColor(.accentColor)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(node.title).foregroundColor(.primary)
-                                Text("\(node.typeLabel) · \(node.endpoint)")
-                                    .font(.caption).foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Button {
+                            select(node)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: state.activeNode?.id == node.id
+                                      ? "largecircle.fill.circle" : "circle")
+                                    .foregroundColor(.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(node.title).foregroundColor(.primary)
+                                    Text("\(node.typeLabel) · \(node.endpoint)")
+                                        .font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer(minLength: 0)
                             }
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        Button {
+                            editing = node
+                        } label: {
+                            Image(systemName: "pencil")
+                                .foregroundColor(.accentColor)
+                                .padding(.leading, 4)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
                 .onDelete { indexSet in
@@ -171,6 +211,21 @@ struct NodesView: View {
                 }
             }
             .navigationTitle("节点")
+            .alert(item: $switchedWhileConnected) { node in
+                Alert(
+                    title: Text("已切换到 \(node.title)"),
+                    message: Text("VPN 正在连接，断开并按新节点重连？"),
+                    primaryButton: .default(Text("断开并重连")) {
+                        tunnel.disconnect()
+                        let settings = state.settings
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            await tunnel.connect(node: node, settings: settings)
+                        }
+                    },
+                    secondaryButton: .cancel(Text("稍后"))
+                )
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("导入") { showImport = true }
