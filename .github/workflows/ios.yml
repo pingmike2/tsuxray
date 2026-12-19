@@ -104,15 +104,22 @@ jobs:
           set -euo pipefail
           APP="ios/build/Build/Products/Release-iphoneos/${APP_NAME}.app"
           test -d "$APP/PlugIns/TsuXrayTunnel.appex" || { echo "没有隧道扩展"; ls -R "$APP"; exit 1; }
-          brew install ldid
-          ldid -Sios/App/App.entitlements "$APP/${APP_NAME}"
-          ldid -Sios/Tunnel/Tunnel.entitlements "$APP/PlugIns/TsuXrayTunnel.appex/TsuXrayTunnel"
-          find "$APP" -name "*.dylib" -o -name "*.framework" -type d | while read -r item; do
+          # brew 的 ldid 会连带升降 openssl，link 那步可能报错但二进制已经装上，所以容错后自己找
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install ldid || true
+          LDID="$(command -v ldid || true)"
+          if [ -z "$LDID" ]; then
+            LDID="$(ls /usr/local/Cellar/ldid/*/bin/ldid /opt/homebrew/Cellar/ldid/*/bin/ldid 2>/dev/null | head -1 || true)"
+          fi
+          [ -x "$LDID" ] || { echo "ldid 没装上"; exit 1; }
+          echo "ldid: $LDID"
+          "$LDID" -Sios/App/App.entitlements "$APP/${APP_NAME}"
+          "$LDID" -Sios/Tunnel/Tunnel.entitlements "$APP/PlugIns/TsuXrayTunnel.appex/TsuXrayTunnel"
+          find "$APP" \( -name "*.dylib" -o -name "*.framework" -type d \) -print | while read -r item; do
             if [ -d "$item" ]; then
               name=$(basename "$item" .framework)
-              [ -f "$item/$name" ] && ldid -S "$item/$name" || true
+              [ -f "$item/$name" ] && "$LDID" -S "$item/$name" || true
             else
-              ldid -S "$item" || true
+              "$LDID" -S "$item" || true
             fi
           done
           rm -rf Payload "${APP_NAME}.ipa"
