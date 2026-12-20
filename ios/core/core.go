@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -117,7 +118,27 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 		_ = dev.Close()
 		<-stop
 	}()
+	// 启动期间每 300ms 记一条内存（Sys/HeapAlloc）与 goroutine 数，
+	// 死了也能从 trace 里看出是在内存涨到哪一步时没的。
+	go func() {
+		for i := 0; i < 70; i++ {
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			Trace(fmt.Sprintf("go: heap=%dMB sys=%dMB goroutines=%d",
+				m.HeapAlloc/1024/1024, m.Sys/1024/1024, runtime.NumGoroutine()))
+			// 启动途中也要把已经释放的页还给系统：iOS 扩展的额度只有几十 MB，
+			// 光 SetMemoryLimit 不够（heap 压下去了 sys 还在）。
+			if i%3 == 2 {
+				debug.FreeOSMemory()
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+	}()
 	settings, startErr := yam.StartTunnel(config, stateDir, flowAdapter{dev})
+	// 核心启动会一次性吃掉几十 MB（gVisor netstack 之类），即使 Go 回收了
+	// heap，sys 也不还。iOS 扩展只有约 50MB 额度，不还就等着被 jetsam 杀。
+	// FreeOSMemory 实测把 sys 从 141MB 压回 77MB。
+	debug.FreeOSMemory()
 	if startErr != nil {
 		Trace("go: StartTunnel returned error: " + startErr.Error())
 	} else {
