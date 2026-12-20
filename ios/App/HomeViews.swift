@@ -44,8 +44,7 @@ struct HomeView: View {
                             Text("\(node.typeLabel) · \(node.endpoint)")
                                 .font(.subheadline).foregroundColor(.secondary)
                             if node.isTsubasa {
-                                Text("FEC \(node.fec ? "开" : "关") · 混淆 \(node.obfs ? "开" : "关")"
-                                     + " · 传输 \(node.transport) · paths \(node.paths)")
+                                Text(node.coreSummary + " · FEC \(node.fec ? "开" : "关") · paths \(node.paths)")
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }
@@ -386,7 +385,7 @@ struct NodeCard: View {
                     .foregroundColor(.secondary)
                     .lineLimit(1)
                 if node.isTsubasa {
-                    Text("FEC \(node.fec ? "开" : "关") · 混淆 \(node.obfs ? "开" : "关") · \(node.transport == "tcp" ? "TCP" : "UDP")")
+                    Text(node.coreSummary)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }

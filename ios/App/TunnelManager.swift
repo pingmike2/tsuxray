@@ -479,6 +479,8 @@ final class TunnelManager: ObservableObject {
                 "transport": node.transport == "tcp" ? "tcp" : "udp",
                 "obfs": node.obfs,
                 "sni": node.sni,
+                "look": node.look,
+                "via": node.via,
             ])
         }
         if !list.isEmpty,

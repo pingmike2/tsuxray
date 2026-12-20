@@ -3,8 +3,8 @@ module github.com/pingmike2/tsuxray/ios/core
 go 1.27.3
 
 require (
-	github.com/AFK-in-RL/tsubasa v1.0.0-rc.2.5.0.20261216151622-9acd15d76d80
-	github.com/AFK-in-RL/yamabiko v1.0.0-rc.2.5.0.20261218161508-076a9d81d415
+	github.com/AFK-in-RL/tsubasa v1.300.4
+	github.com/AFK-in-RL/yamabiko v1.300.4
 	github.com/xtls/libxray v1.261109.0
 	golang.org/x/net v0.62.0
 )

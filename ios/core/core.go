@@ -31,7 +31,7 @@ import (
 )
 
 // Version is this binding's version.
-func Version() string { return "0.1.0" }
+func Version() string { return "0.3.0" }
 
 // TsubasaVersion is the tunnel core's version.
 func TsubasaVersion() string { return yam.Version() }
@@ -216,6 +216,8 @@ func TsubasaProbe(nodesJSON string) string {
 		Transport string `json:"transport"`
 		Obfs      bool   `json:"obfs"`
 		SNI       string `json:"sni"`
+		Look      string `json:"look"` // rc.3 / 300.04: "quic" (udp) 或 "tls" (tcp)
+		Via       string `json:"via"`  // 中转链密码
 	}
 	var list []node
 	if err := json.Unmarshal([]byte(nodesJSON), &list); err != nil {
@@ -239,8 +241,15 @@ func TsubasaProbe(nodesJSON string) string {
 			if n.Obfs {
 				cfg.ObfsPrefix = "tls"
 			}
+			if n.Look != "" {
+				// 和核心自己的 /nodes 探测一样：节点只从 look 的握手开 会话，混淆关掉
+				cfg.Look, cfg.LookName, cfg.Obfs = n.Look, n.SNI, false
+			}
+			// via（中转链）核心自己的 /nodes 探测也不测：relay.Config 没有它的位置，
+			// 真正连接时它走的是另一条路（nodeBuild.Via）。这种节点测速会显示超时。
 			var tlsConf *tls.Config
-			if transport == "tcp" && n.SNI != "" {
+			// TCP+SNI 且没开 look 才包 TLS（开了 look，握手本身就是 look 的）
+			if transport == "tcp" && n.SNI != "" && n.Look == "" {
 				tlsConf = streamconn.ClientTLSConfig(n.SNI, true)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

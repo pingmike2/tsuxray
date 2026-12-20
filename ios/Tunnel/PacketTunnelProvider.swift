@@ -268,8 +268,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         settings.ipv4Settings = v4
 
         if wanted.ipv6 {
-            // IPv6 也进适配器，由核心拒绝，逼回 IPv4
-            let v6 = NEIPv6Settings(addresses: ["fd79:616d:6162::2"], networkPrefixLengths: [64])
+            // 两种情况：核心把 IPv6 拒掉逼回 IPv4（随便给个地址即可）；
+            // 或核心真承载 IPv6（route.ipv6 = tunnel，300.04 起）——那必须用核心指定的地址，
+            // 否则核心给出的包源地址和适配器地址对不上，回包被系统丢掉。
+            let address6 = wanted.address6.flatMap { $0.isEmpty ? nil : $0 } ?? "fd79:616d:6162::2"
+            let prefix6 = wanted.prefix6 ?? 64
+            let v6 = NEIPv6Settings(addresses: [address6], networkPrefixLengths: [NSNumber(value: prefix6)])
             v6.includedRoutes = [NEIPv6Route.default()]
             settings.ipv6Settings = v6
         }
@@ -464,6 +468,9 @@ private struct Wanted: Decodable {
     let dns: [String]
     let outside: [String]
     let ipv6: Bool
+    // 300.04 起：隧道内承载 IPv6 时适配器自己的 IPv6 地址
+    let address6: String?
+    let prefix6: Int?
 
     init?(json: String) {
         guard let data = json.data(using: .utf8),

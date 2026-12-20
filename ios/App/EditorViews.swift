@@ -51,6 +51,26 @@ struct NodeEditorView: View {
                         }
                         Stepper("多路径 paths: \(node.paths)", value: $node.paths, in: 1...16)
                     }
+                    Section(
+                        header: Text("rc.3 / 300.04 服务端"),
+                        footer: Text("""
+                        look：QUIC 伪装。开着时混淆不生效（两者不共用），需要服务端也开了 -look。
+                        服务端是 rc.2.5（旧版）就留「关」。核心 300.04 起支持，rc.3 与 300.04 服务端互通，旧服务端照连。
+                        """)) {
+                        Picker("伪装 look", selection: $node.look) {
+                            Text("关").tag("")
+                            Text("quic (UDP，推荐)").tag("quic")
+                            Text("tls (TCP)").tag("tls")
+                        }
+                        TextField("伪装域名 (sni)", text: $node.sni)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                            .disabled(node.look.isEmpty)
+                        TextField("端口跳跃 hop（如 10m，空=关）", text: $node.hop)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        TextField("上行限速 max-rate（如 30M，空=不限）", text: $node.maxRate)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        SecureField("中转密码 via（空=直连）", text: $node.via)
+                    }
                 }
 
                 if node.type == "vless" || node.type == "vmess" || node.type == "trojan" {

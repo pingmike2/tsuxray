@@ -1,7 +1,7 @@
-github.com/AFK-in-RL/tsubasa v1.0.0-rc.2.5.0.20261216151622-9acd15d76d80 h1:J1BTT2096z0+cTdZtwSKDkarmCZusfQvO86dXSkwhf4=
-github.com/AFK-in-RL/tsubasa v1.0.0-rc.2.5.0.20261216151622-9acd15d76d80/go.mod h1:uKAaU4v9jz8VqNphCB5wOR/p+A7sQttCL15l8oIRUkg=
-github.com/AFK-in-RL/yamabiko v1.0.0-rc.2.5.0.20261218161508-076a9d81d415 h1:5RTK9YgznxnYxZ63C2p3RXOltltfQYlSyc0/Ma1vESE=
-github.com/AFK-in-RL/yamabiko v1.0.0-rc.2.5.0.20261218161508-076a9d81d415/go.mod h1:+uBFqhzxb5omAGUk0l8r1heBqrkbKqWr+k1MsbMqkXI=
+github.com/AFK-in-RL/tsubasa v1.300.4 h1:nod5dz/kmi9CZrRl5GQMhlg4hqUfFNLfMfuxtpMjc4E=
+github.com/AFK-in-RL/tsubasa v1.300.4/go.mod h1:qgr+vqfkfo/Ru/dwOWTM4YBY8ExFkPiuJq5rxfYsC9I=
+github.com/AFK-in-RL/yamabiko v1.300.4 h1:g56AQEvlwyMGwHBkF54lfkgikRc9Lw397/EI7m6Ykt8=
+github.com/AFK-in-RL/yamabiko v1.300.4/go.mod h1:HL28sZXj7BIA8QD3dDi/4jDPr48IY5ZZ8v7KA6mjieM=
 github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c h1:cxK8qTA0YCsj68A7zLYDCfPgMTOyt3ePkHh+oXEmYU0=
 github.com/apernet/quic-go v0.63.1-0.20261004180939-a10df75c260c/go.mod h1:J7UZVOMF2M1LiE3iiUZWPuy8YCPAcLJOwVURrfJCvc0=
 github.com/chzyer/logex v1.1.10/go.mod h1:+Ywpsq7O8HXn0nuIou7OrIPyXbp3wmkHB+jjWRnGsAI=

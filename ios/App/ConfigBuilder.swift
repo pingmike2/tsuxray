@@ -70,6 +70,30 @@ enum ConfigBuilder {
         return yamabikoSingleConfig(node: node, settings: settings, rules: rules)
     }
 
+    /// 适配器地址。隧道内 IPv6（300.04 起）给适配器配一个 IPv6 地址，
+    /// 让 IPv6 流量真的走隧道而不是被拒/直连。
+    static func tunnelAddressLine(ipv6Tunnel: Bool) -> String {
+        ipv6Tunnel ? "tun-addr = \"10.9.0.2/24,fd09::2/64\"\n" : "tun-addr = \"10.9.0.2/24\"\n"
+    }
+
+    /// route.ipv6：block（拒绝，逼回 IPv4）/ direct（放行直连）/ tunnel（隧道内承载，300.04 起）
+    static func ipv6Route(_ settings: Settings) -> String {
+        switch settings.ipv6Mode {
+        case 1: return "block"
+        case 2: return "direct"
+        case 3: return "tunnel"
+        default: return "block"
+        }
+    }
+
+    /// 端口跳跃间隔与上行限速：配置顶层键，不在节点 URI 里。
+    static func hopAndRateLines(_ node: Node) -> String {
+        var out = ""
+        if !node.hop.isEmpty { out += "hop = \"\(tomlEscape(node.hop))\"\n" }
+        if !node.maxRate.isEmpty { out += "max-rate = \"\(tomlEscape(node.maxRate))\"\n" }
+        return out
+    }
+
     /// 多节点配置里每个节点的名字（App 侧 id → 核心里的名字）。
     /// 生成配置和发 /switch 指令必须用同一套名字，所以抽成公共函数。
     static func coreNames(node activeNode: Node, nodes: [Node], plan: [ResolvedGroup])
@@ -106,7 +130,8 @@ enum ConfigBuilder {
 
         var out = "nodes = [\(uriLines.joined(separator: ", "))]\n"
         out += "active = \"\(tomlEscape(names[activeNode.id] ?? activeNode.title))\"\n"
-        out += "tun-addr = \"10.9.0.2/24\"\n"
+        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
+        out += hopAndRateLines(activeNode)
         out += "tun-mtu = 1380\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
         out += "paths = \(max(1, min(16, activeNode.paths)))\n"
@@ -131,7 +156,7 @@ enum ConfigBuilder {
         }
 
         out += "\n[route]\n"
-        out += "ipv6 = \"\(settings.ipv6Mode == 2 ? "direct" : "block")\"\n"
+        out += "ipv6 = \"\(ipv6Route(settings))\"\n"
         out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
         let goLines = rules.compactMap { rule -> String? in
             if rule.groupName != nil {
@@ -151,7 +176,8 @@ enum ConfigBuilder {
     static func yamabikoSingleConfig(node: Node, settings: Settings, rules: [ManualRule]) -> String {
         var out = "exits = [\"exit=\(tomlEscape(node.endpoint))\"]\n"
         out += "password = \"\(tomlEscape(node.password))\"\n"
-        out += "tun-addr = \"10.9.0.2/24\"\n"
+        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
+        out += hopAndRateLines(node)
         out += "tun-mtu = 1380\n"
         // 适配器模式下核心只认 udp / tcp（auto 是桌面自有适配器的档）
         out += "transport = \"\(node.transport == "tcp" ? "tcp" : "udp")\"\n"
@@ -167,7 +193,7 @@ enum ConfigBuilder {
         out += "\n[streams]\ntcp = \(node.streams)\n"
 
         out += "\n[route]\n"
-        out += "ipv6 = \"\(settings.ipv6Mode == 2 ? "direct" : "block")\"\n"
+        out += "ipv6 = \"\(ipv6Route(settings))\"\n"
         out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
         // yamabiko 只认 domain/suffix/keyword/cidr，适配器模式下 cidr 只能 direct；
         // 规则指向分组（group:名字）但这次没走多节点路径时（组没建/没选节点）按 proxy 走，
@@ -289,7 +315,8 @@ enum ConfigBuilder {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
-        if settings.ipv6Mode != 2 {
+        // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
+        if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
         }
 

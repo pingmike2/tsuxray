@@ -30,8 +30,23 @@ struct Node: Codable, Identifiable, Hashable {
     var streams: Bool = true
     var transport: String = "auto"     // auto / udp / tcp
     var paths: Int = 4
+    // rc.3 / 300.04 服务端的参数（核心 300.04 起支持）
+    var look: String = ""              // "" / quic / tls：QUIC(TLS) 伪装；开着时 obfs 不生效
+    var via: String = ""               // 中转链密码：有它时 server 是第一跳中转
+    var hop: String = ""               // 端口跳跃间隔，如 10m（空=关）
+    var maxRate: String = ""           // 上行限速，如 30M（空=不限）
 
     var isTsubasa: Bool { type == "tsubasa" }
+
+    /// tsubasa 节点用了哪套伪装：rc.3 / 300.04 的 look 优先，没开就是老版混淆
+    var coreSummary: String {
+        if !look.isEmpty, look != "none" {
+            return "伪装 look=\(look.uppercased())（QUIC 伪装）· \(transport == "tcp" ? "TCP" : "UDP")"
+                + (hop.isEmpty ? "" : " · 端口跳跃 \(hop)")
+                + (via.isEmpty ? "" : " · 中转")
+        }
+        return "FEC \(fec ? "开" : "关") · 混淆 \(obfs ? "开" : "关") · \(transport == "tcp" ? "TCP" : "UDP")"
+    }
     var address: String {
         let bare = server.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
@@ -56,7 +71,8 @@ struct Node: Codable, Identifiable, Hashable {
     var fingerprintKey: String {
         [type, endpoint, password, uuid, String(alterId), method, username, security, sni,
          network, path, host, flow, publicKey, shortId, fingerprint,
-         String(fec), String(obfs), String(cc), String(streams), transport, String(paths)]
+         String(fec), String(obfs), String(cc), String(streams), transport, String(paths),
+         look, via, hop, maxRate]
             .joined(separator: "|")
     }
 }
@@ -65,7 +81,7 @@ struct Node: Codable, Identifiable, Hashable {
 
 struct Settings: Codable {
     var ruleMode: Int = 0        // 0 国内直连 / 1 全局代理 / 2 全局直连
-    var ipv6Mode: Int = 0        // 0 自动(逼回 IPv4) / 1 禁止 / 2 允许
+    var ipv6Mode: Int = 0        // 0 自动(逼回 IPv4) / 1 禁止 / 2 允许(直连) / 3 隧道内 IPv6(300.04)
     var manualRules: String = "" // Clash 语法规则，每行一条
     var dnsDirect: String = "https://223.5.5.5/dns-query"
     var dnsProxy: String = "https://1.1.1.1/dns-query"
@@ -74,7 +90,8 @@ struct Settings: Codable {
     var providers: [RuleProvider] = []   // Clash rule-providers
 
     static let ruleModes = ["国内直连", "全局代理", "全局直连"]
-    static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许"]
+    static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许 (直连)",
+                            "隧道内 IPv6 (需 300.04 核心与服务端)"]
 
     init() {}
 
@@ -576,9 +593,15 @@ enum LinkCodec {
             node.obfs = flag(q["obfs"], default: true)
             node.cc = flag(q["cc"], default: false)
             node.streams = flag(q["streams"], default: true)
-            let transport = (q["transport"] ?? "auto").lowercased()
+            // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
+            let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
             node.transport = ["auto", "udp", "tcp"].contains(transport) ? transport : "auto"
             node.paths = max(1, min(16, Int(q["paths"] ?? "") ?? 4))
+            let look = (q["look"] ?? "").lowercased()
+            node.look = ["quic", "tls", "none"].contains(look) ? look : ""
+            node.via = q["via"] ?? ""
+            node.hop = q["hop"] ?? ""
+            node.maxRate = q["max-rate"] ?? ""
         case "vless", "trojan":
             guard let q = rest.firstIndex(of: "?") else { throw LinkError.malformed(raw) }
             let queryText = String(rest[rest.index(after: q)...])
@@ -684,10 +707,19 @@ extension Node {
         let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
         var query: [String] = []
         if transport == "tcp" { query.append("transport=tcp") }
-        if obfs { query.append("obfs=tls") }
+        // look 开着时混淆不共用（核心也是这么定的），只发 look
+        if !look.isEmpty, look != "none" {
+            query.append("look=\(look)")
+        } else if obfs {
+            query.append("obfs=tls")
+        }
         if !sni.isEmpty {
             let value = sni.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sni
             query.append("sni=\(value)")
+        }
+        if !via.isEmpty {
+            let value = via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via
+            query.append("via=\(value)")
         }
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
         return "tsubasa://\(credential)@\(endpoint)"
@@ -700,8 +732,13 @@ extension Node {
         switch type {
         case "tsubasa":
             let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
-            return "tsubasa://\(credential)@\(endpoint)?fec=\(fec ? 1 : 0)&obfs=\(obfs ? 1 : 0)"
-                + "&transport=\(transport)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(paths)#\(hash)"
+            var out = "tsubasa://\(credential)@\(endpoint)?fec=\(fec ? 1 : 0)&obfs=\(obfs ? 1 : 0)"
+                + "&transport=\(transport)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(paths)"
+            if !look.isEmpty { out += "&look=\(look)" }
+            if !via.isEmpty { out += "&via=\(via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via)" }
+            if !hop.isEmpty { out += "&hop=\(hop)" }
+            if !maxRate.isEmpty { out += "&max-rate=\(maxRate)" }
+            return out + "#\(hash)"
         case "vless", "trojan":
             let credential = (type == "vless" ? uuid : password)
                 .addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? ""
