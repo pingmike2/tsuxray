@@ -184,7 +184,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 tsx_trace(self.tracePath, "resolving utun fd")
                 var fd: Int32 = -1
                 if let kvc = self.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32,
-                   kvc >= 0, tsx_is_utun_fd(kvc) != 0 {
+                   kvc >= 0 {
                     fd = kvc
                     tsx_trace(self.tracePath, "utun fd via KVC = \(fd)")
                 }
@@ -201,9 +201,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // fd 到用之间若有人 stop，fd 号会被回收，dup 之后要再确认还是 utun。
                 let dupFD = dup(fd)
                 tsx_trace(self.tracePath, "dup -> \(dupFD)")
-                guard dupFD >= 0, tsx_is_utun_fd(dupFD) != 0 else {
-                    if dupFD >= 0 { close(dupFD) }
-                    completionHandler(self.problem("适配器 fd 已失效（连接被停止？）"))
+                // 不在 dup 出来这份上再调 ioctl 复核：真机上这一步把进程卡死
+                // （trace 停在 dup -> N 之后再无下文）。dup 是原子的，拿到即用，
+                // 窗口极小；真失效的话核心读写会直接报错。
+                guard dupFD >= 0 else {
+                    completionHandler(self.problem("适配器 fd 复制失败"))
                     return
                 }
                 let up = dupFD
