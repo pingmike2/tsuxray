@@ -31,7 +31,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let countLock = NSLock()
     private var messageCount = 0
     private var readCount = 0
-    private var writeCount = 0
 
     // MARK: - 生命周期
 
@@ -367,7 +366,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             mode: mode, time: Date(), running: running, coreError: coreError,
             statusBody: statusBody,
             logs: mode == "tsubasa" ? "" : note(nil, read: true),
-            messages: counts.0, reads: counts.1, writes: counts.2))
+            messages: counts.0, reads: counts.1, writes: adapter.writtenCount))
     }
 
     /// 核心自己停了，VPN 跟着停，并给出原因
@@ -453,6 +452,12 @@ private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
     private var protocols: [NSNumber] = []
     private var pendingBytes = 0
     private var timer: DispatchSourceTimer?
+    /// 一共交给系统几个包（给 App 看的计数）
+    private var written = 0
+    var writtenCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return written
+    }
 
     override init() {
         super.init()
@@ -469,8 +474,8 @@ private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
 
     func writePacket(_ packet: Data?) {
         guard let packet, !packet.isEmpty else { return }
-        countLock.lock(); writeCount += 1; countLock.unlock()
         lock.lock()
+        written += 1
         pending.append(packet)
         protocols.append(NSNumber(value: (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET))
         pendingBytes += packet.count
