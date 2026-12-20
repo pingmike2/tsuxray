@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -60,10 +61,18 @@ func PrimeTsubasaKeys(keys string) error { return yam.PrimeKeys(keys) }
 // StartTsubasa runs the tunnel config describes over flow and returns what
 // the system's adapter is to be given, as JSON:
 // {"address","prefix","mtu","dns":[...],"outside":[...],"ipv6"}.
-func StartTsubasa(config, stateDir string, flow PacketFlow) (string, error) {
+func StartTsubasa(config, stateDir string, flow PacketFlow) (out string, err error) {
 	if flow == nil {
 		return "", errors.New("no adapter was given")
 	}
+	// A panic in here would take the whole extension down without a word.
+	// Catch it and hand the stack trace back as the error instead.
+	defer func() {
+		if r := recover(); r != nil {
+			out = ""
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
 	return yam.StartTunnel(config, stateDir, flow)
 }
 

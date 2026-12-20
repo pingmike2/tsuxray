@@ -85,3 +85,11 @@ void tsx_install_crash_handler(const char *path)
      * SIGSEGV/SIGBUS 归 Go 运行时（栈增长靠它），不能抢。 */
     signal(SIGABRT, tsx_crash_handler);
 }
+
+/* 把 stderr 指到 path：Go 的 panic / fatal error / out of memory 全部打印在 fd 2，
+ * 扩展里默认丢掉，重定向后 App 能读到。 */
+void tsx_capture_stderr(const char *path)
+{
+    FILE *f = freopen(path, "w", stderr);
+    if (f) setvbuf(f, NULL, _IONBF, 0);
+}

@@ -10,4 +10,7 @@ unsigned long long tsx_available_memory(void);
 /* Records a fatal signal at path (so the app can say the extension crashed). */
 void tsx_install_crash_handler(const char *path);
 
+/* Redirects the extension's stderr to path (Go's panics are printed there). */
+void tsx_capture_stderr(const char *path);
+
 #endif

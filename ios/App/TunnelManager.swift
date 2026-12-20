@@ -126,6 +126,8 @@ final class TunnelManager: ObservableObject {
                 if Date().timeIntervalSince(started) < 90 {
                     if let crash = Self.takeCrashReport() {
                         problem = "扩展崩溃了：\(crash)"
+                    } else if let err = Self.takeStderr() {
+                        problem = "核心输出：\(err)"
                     } else if let m = MirrorStore.read() {
                         if !m.coreError.isEmpty {
                             problem = "扩展报错：\(m.coreError)"
@@ -361,6 +363,17 @@ final class TunnelManager: ObservableObject {
         else { return nil }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("tunnel-crash.txt"))
         return text
+    }
+
+    /// 扩展 stderr（Go 的 panic/fatal error 落在这里）
+    private static func takeStderr() -> String? {
+        guard let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+              let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-stderr.txt"),
+                                     encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return String(text.suffix(400))
     }
 
     private func take(status body: String) {

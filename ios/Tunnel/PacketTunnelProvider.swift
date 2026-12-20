@@ -46,10 +46,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         self.mode = mode
-        // 致命信号留痕：Go 的 fatal error 会 abort（SIGABRT），写一行给 App 看
+        // 诊断落盘：Go 的 panic / fatal error 打在 stderr，重定向进 App Group
         if let dir = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
             tsx_install_crash_handler(dir.appendingPathComponent("tunnel-crash.txt").path)
+            tsx_capture_stderr(dir.appendingPathComponent("tunnel-stderr.txt").path)
         }
         // 一进来就落快照：App 靠它判断扩展有没有被拉起（连不上时最要紧的信息）
         let configText = (conf[Shared.configKey] as? String) ?? (conf[Shared.xrayKey] as? String) ?? ""
