@@ -142,6 +142,17 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 	}()
 	// 启动期间每 300ms 记一条内存（Sys/HeapAlloc）与 goroutine 数，
 	// 死了也能从 trace 里看出是在内存涨到哪一步时没的。
+	// 数据面计数：每 2 秒一行，能分清「一个包没从适配器读到」和「读到了但写不回去」。
+	go func() {
+		for i := 0; i < 300; i++ {
+			time.Sleep(2 * time.Second)
+			r, w, re, we := dev.counters()
+			if r == 0 && w == 0 && re == "" && we == "" {
+				continue
+			}
+			Trace(fmt.Sprintf("go: data read=%d wrote=%d readErr=%q writeErr=%q", r, w, re, we))
+		}
+	}()
 	go func() {
 		for i := 0; i < 70; i++ {
 			var m runtime.MemStats

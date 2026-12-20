@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +36,12 @@ type utunDevice struct {
 	mu     sync.Mutex
 	fd     int
 	closed bool
+	// 数据面计数：从适配器读了多少包（进核心）、往适配器写了多少包（出核心）。
+	// 不通的时候靠它分清「一个包没读到」还是「读到了发不出去」。
+	read     int64
+	wrote    int64
+	readErr  string
+	writeErr string
 }
 
 func newUtunDevice(fd int) (*utunDevice, error) {
@@ -67,9 +74,15 @@ func (d *utunDevice) ReadPacket() ([]byte, error) {
 			}
 			pkt := make([]byte, n-4)
 			copy(pkt, buf[4:n])
+			atomic.AddInt64(&d.read, 1)
 			return pkt, nil
 		}
 		if err != nil && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EWOULDBLOCK) {
+			d.mu.Lock()
+			if d.readErr == "" {
+				d.readErr = err.Error()
+			}
+			d.mu.Unlock()
 			return nil, err
 		}
 		d.mu.Lock()
@@ -107,12 +120,18 @@ func (d *utunDevice) WritePacket(pkt []byte) error {
 	for {
 		_, err := syscall.Write(fd, out)
 		if err == nil {
+			atomic.AddInt64(&d.wrote, 1)
 			return nil
 		}
 		if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EWOULDBLOCK) {
 			time.Sleep(time.Millisecond)
 			continue
 		}
+		d.mu.Lock()
+		if d.writeErr == "" {
+			d.writeErr = err.Error()
+		}
+		d.mu.Unlock()
 		return err
 	}
 }
@@ -128,6 +147,15 @@ func (d *utunDevice) Close() error {
 	}
 	d.closed = true
 	return syscall.Close(d.fd)
+}
+
+// counters reports the data plane so far: packets read from the adapter into
+// the core, packets written out to it, and the first error of each kind.
+func (d *utunDevice) counters() (read, wrote int64, readErr, writeErr string) {
+	d.mu.Lock()
+	re, we := d.readErr, d.writeErr
+	d.mu.Unlock()
+	return atomic.LoadInt64(&d.read), atomic.LoadInt64(&d.wrote), re, we
 }
 
 // flowAdapter presents the utun device as yamabiko's PacketFlow (which has no
