@@ -42,6 +42,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         self.mode = mode
+        // 一进来就落快照：App 靠它判断扩展有没有被拉起（连不上时最要紧的信息）
+        let configText = (conf[Shared.configKey] as? String) ?? (conf[Shared.xrayKey] as? String) ?? ""
+        MirrorStore.write(Mirror(
+            mode: mode, time: Date(), running: false, coreError: "", statusBody: "",
+            logs: "扩展已启动 mode=\(mode)，配置 \(configText.count) 字符",
+            messages: 0, reads: 0, writes: 0, reply: nil))
         switch mode {
         case "tsubasa":
             startTsubasa(conf, completionHandler)
@@ -425,6 +431,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func problem(_ text: String) -> NSError {
         log.error("\(text, privacy: .public)")
         note(text)
+        // 失败原因写进快照：App 在连接掉回 disconnected 后读它来显示红字
+        MirrorStore.write(Mirror(
+            mode: mode, time: Date(), running: false, coreError: text, statusBody: "",
+            logs: note(nil, read: true), messages: 0, reads: 0, writes: 0, reply: nil))
         return NSError(domain: "tsuxray", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
     }
 }

@@ -40,6 +40,8 @@ final class TunnelManager: ObservableObject {
 
     /// 扩展回消息的情况：ok / HTTP xxx / 扩展没有回应（给界面排查用）
     @Published private(set) var channel = ""
+    /// 点「连接」的时刻：掉回 disconnected 时据此判断"这次尝试失败了"，并去读扩展的快照
+    private var connectStartedAt: Date?
 
     private var manager: NETunnelProviderManager?
     private var sampleAt: Date?
@@ -118,6 +120,25 @@ final class TunnelManager: ObservableObject {
                 }
             }
         case .disconnected, .invalid:
+            // 连接刚试过就掉回 disconnected：把扩展留下的原因显示出来（此前这里什么都不显示）
+            if let started = connectStartedAt {
+                connectStartedAt = nil
+                if Date().timeIntervalSince(started) < 90 {
+                    if let m = MirrorStore.read() {
+                        if !m.coreError.isEmpty {
+                            problem = "扩展报错：\(m.coreError)"
+                        } else if m.time >= started, !m.logs.isEmpty {
+                            problem = "扩展：\(String(m.logs.suffix(300)))"
+                        } else if m.time >= started {
+                            problem = "扩展启动了（\(m.mode)）但隧道没起来"
+                        } else {
+                            problem = "扩展没有响应：快照停在 \(m.time)（可能被系统终止/没进新包）"
+                        }
+                    } else {
+                        problem = "扩展没有留下任何记录（可能被系统终止）"
+                    }
+                }
+            }
             bytesUp = 0
             bytesDown = 0
             speedUp = 0
@@ -241,6 +262,7 @@ final class TunnelManager: ObservableObject {
             try await manager.loadFromPreferences()
             self.manager = manager
             follow(manager)
+            connectStartedAt = Date()
             try manager.connection.startVPNTunnel()
         } catch {
             problem = error.localizedDescription
