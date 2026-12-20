@@ -389,7 +389,7 @@ final class TunnelManager: ObservableObject {
             if let data = try? JSONSerialization.data(withJSONObject: request),
                let text = String(data: data, encoding: .utf8) {
                 let answer = await Task.detached(priority: .userInitiated) {
-                    TsuxrayPingXray(text)
+                    TsuxrayXrayPing(text)
                 }.value
                 var result = nodeLatency
                 if let raw = answer.data(using: .utf8),
