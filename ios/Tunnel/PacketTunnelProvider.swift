@@ -348,7 +348,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// 把扩展此刻的情况写进 App Group，App 的消息送不到时读它
     private func mirror() {
         countLock.lock()
-        let counts = (messageCount, readCount, writeCount)
+        let counts = (messageCount, readCount, 0)
         countLock.unlock()
         let running = mode == "tsubasa" ? TsuxrayTsubasaRunning() : TsuxrayXrayRunning()
         var statusBody = ""
