@@ -43,7 +43,18 @@ jobs:
 
       - name: 核心自测（tsubasa 起停 / Xray 起停）
         working-directory: ios/core
-        run: go test -timeout 200s ./...
+        run: |
+          set -uo pipefail
+          # 这一步是整个流程里第一个要下依赖的；核心缓存失效后新依赖全要现下，
+          # 撞上 runner 到 proxy.golang.org 的 DNS/i-o 抖动就整轮白跑。
+          # 下载单独重试（和测试分开：抖动重试下载即可，不必重跑测试），5 次都失败再报错。
+          for attempt in 1 2 3 4 5; do
+            if go mod download; then break; fi
+            echo "第 $attempt 次下载依赖失败，等 15 秒再试"
+            [ "$attempt" -lt 5 ] || { echo "依赖始终下载不下来（proxy.golang.org 不通）"; exit 1; }
+            sleep 15
+          done
+          go test -timeout 200s ./...
 
       - name: 核心 framework 缓存
         id: corecache
