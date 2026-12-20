@@ -547,6 +547,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func beat() {
         let seconds = Int(Date().timeIntervalSince(phaseAt))
+        // 心跳也进 trace：每秒一行「阶段 + 可用内存 + 真实足迹」，
+        // 进程被系统按内存上限杀掉时，这是最后留下的证据。
+        tsx_trace(tracePath, "beat「\(phase)」\(seconds)s 可用\(tsx_available_memory() / 1048576)MB 足迹\(tsx_footprint() / 1048576)MB")
         if mode == "tsubasa" {
             let fresh = TsuxrayTsubasaLogs()
             if !fresh.isEmpty {

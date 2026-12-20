@@ -21,6 +21,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
 
@@ -57,7 +58,15 @@ func DeriveTsubasaKeys(config string) (string, error) {
 }
 
 // PrimeTsubasaKeys gives the extension the keys the application derived.
-func PrimeTsubasaKeys(keys string) error { return yam.PrimeKeys(keys) }
+func PrimeTsubasaKeys(keys string) error {
+	err := yam.PrimeKeys(keys)
+	if err != nil {
+		Trace("go: PrimeKeys failed: " + err.Error())
+		return err
+	}
+	Trace("go: PrimeKeys ok (" + strconv.Itoa(len(keys)) + " bytes)")
+	return nil
+}
 
 // StartTsubasa runs the tunnel config describes over flow and returns what
 // the system's adapter is to be given, as JSON:
