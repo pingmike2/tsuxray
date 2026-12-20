@@ -29,9 +29,16 @@ import (
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/streamconn"
 
-	yam "github.com/AFK-in-RL/yamabiko/mobile"
+	yam "github.com/pingmike2/tsuxray/ios/core/yamabiko/mobile"
+	ycore "github.com/pingmike2/tsuxray/ios/core/yamabiko/yamabiko"
 	libxray "github.com/xtls/libxray"
 )
+
+func init() {
+	// The core's own trace goes to the same file the extension writes to, so
+	// a death inside RunTunnel leaves the last step it reached behind.
+	ycore.Tracef = func(line string) { Trace("go " + line) }
+}
 
 // Version is this binding's version.
 func Version() string { return "0.3.0" }

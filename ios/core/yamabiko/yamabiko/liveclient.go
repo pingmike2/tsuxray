@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+package yamabiko
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"slices"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/AFK-in-RL/tsubasa/link"
+	"github.com/AFK-in-RL/tsubasa/relay"
+)
+
+// liveClient is the tunnel the rest of yamabiko talks to: the clients that
+// carry it, one for each exit or node in use, on their ports of the shared
+// device (relay.TunMux), and which of them has each new connection.
+//
+// A lane is a name for a choice of exit. There is always one, the default
+// lane, set to the exit in use (the config's active); the config's [lanes]
+// names more, each set to a node, and a rule that names a lane sends its
+// names through the tunnel by that lane's exit. Lanes set to the same exit
+// share its client.
+//
+// A lane is set to another exit before anything is broken: a client for the
+// new one is built beside those in use and has the lane's new connections
+// only when its session is up -- until then nothing changes, and if it does
+// not come up nothing has. The connections under way stay with the client
+// they began on, which is stopped, once no lane is set to it, when they have
+// gone quiet (a minute with nothing either way, and no stream open on it) or
+// after ten minutes. Names, the routes outside the tunnel, and DNS stay as
+// they are throughout.
+//
+// A lane of the config whose exit has not answered yet is closed: its
+// connections are refused, and go by no other exit meanwhile. A rule names a
+// lane where the exit matters.
+type liveClient struct {
+	ctx   context.Context
+	mux   *relay.TunMux
+	names []string // the exits or the nodes, in the config's order
+	nodes bool     // names are nodes: each its own password and transport
+	// build makes the client for a name on a port; offset is the index in
+	// names its server 0 is (exits go in rotated order).
+	build func(name string, port *relay.TunPort) (t relay.Transport, offset int, err error)
+	// With lanes in the config: routing says which lane a packet read from
+	// the device, or a destination, goes by, and moved is told that a lane
+	// has another client.
+	routing atomic.Pointer[laneRouting]
+	moved   func(lane string)
+
+	mu       sync.Mutex
+	want     map[string]string     // lane -> the exit it is set to
+	at       map[string]*liveRun   // lane -> the client that has its new connections; none: closed
+	starting map[string]*liveStart // exit -> the client being brought up for it
+	old      []*liveRun            // no lane's any more, finishing their connections
+	refused  map[string]uint64     // lane -> packets refused while it was closed
+	changed  chan struct{}         // closed, and made anew, when at changes or a start fails
+}
+
+// defaultLane is the lane of every connection no rule sends by another.
+const defaultLane = ""
+
+type liveRun struct {
+	t      relay.Transport
+	port   *relay.TunPort
+	cancel context.CancelFunc
+	name   string
+	offset int
+	since  time.Time
+}
+
+// liveStart is a client being brought up for an exit some lane is set to.
+type liveStart struct {
+	cancel context.CancelFunc
+	err    error // why the last try came to nothing
+}
+
+// moveResult is what a move did, for the panel.
+type moveResult struct {
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Lane    string `json:"lane,omitempty"`   // the lane moved; none: the default
+	TookMS  int64  `json:"took_ms"`          // from asking to the new session being up
+	Carried int    `json:"carried"`          // connections finishing on the old one
+	RTTMS   int64  `json:"rtt_ms,omitempty"` // the new exit's round trip, once measured
+	Node    bool   `json:"node"`             // a node: the config's `active` follows it
+	Already bool   `json:"already"`          // it was the one in use
+}
+
+var (
+	errUnknownTarget = errors.New("not an exit or node of this run")
+	errUnknownLane   = errors.New("not a lane of this run")
+	errLaneClosed    = errors.New("yamabiko: the lane's exit has not answered")
+)
+
+// mover is a tunnel that can move to another exit or node by name.
+type mover interface {
+	Move(name string) (moveResult, error)
+}
+
+// laneMover is one that has lanes to set, too.
+type laneMover interface {
+	MoveLane(lane, name string) (moveResult, error)
+}
+
+var (
+	liveStartTimeout = 20 * time.Second
+	liveQuiet        = time.Minute
+	liveMaxLinger    = 10 * time.Minute
+	liveRetireCheck  = 5 * time.Second
+	liveRetryMax     = 30 * time.Second // between tries to bring up a client that fails at once
+)
+
+func newLiveClient(ctx context.Context, mux *relay.TunMux, names []string, nodes bool, first relay.Transport, port *relay.TunPort, cancel context.CancelFunc, firstName string) *liveClient {
+	return &liveClient{ctx: ctx, mux: mux, names: names, nodes: nodes,
+		want:     map[string]string{defaultLane: firstName},
+		at:       map[string]*liveRun{defaultLane: {t: first, port: port, cancel: cancel, name: firstName, offset: max(0, slices.Index(names, firstName)), since: time.Now()}},
+		starting: map[string]*liveStart{},
+		refused:  map[string]uint64{},
+		changed:  make(chan struct{}),
+	}
+}
+
+// run is the default lane's client.
+func (l *liveClient) run() *liveRun {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.at[defaultLane]
+}
+
+// Move makes name the exit or node in use: the default lane's.
+func (l *liveClient) Move(name string) (moveResult, error) {
+	return l.MoveLane(defaultLane, name)
+}
+
+// MoveLane sets a lane to the exit or node name and waits for it: until the
+// lane's new connections go there, or it is plain that they will not, when
+// the lane is left as it was.
+func (l *liveClient) MoveLane(lane, name string) (moveResult, error) {
+	if !slices.Contains(l.names, name) || l.build == nil {
+		return moveResult{}, errUnknownTarget
+	}
+	start := time.Now()
+	res := moveResult{To: name, Lane: lane, Node: l.nodes}
+	l.mu.Lock()
+	was, had := l.want[lane]
+	if !had {
+		l.mu.Unlock()
+		return moveResult{}, errUnknownLane
+	}
+	prev := l.at[lane]
+	if prev != nil {
+		res.From = prev.name
+	}
+	l.want[lane] = name
+	l.reconcileLocked()
+	var failed error
+	for failed == nil {
+		if r := l.at[lane]; r != nil && r.name == name {
+			break
+		}
+		st := l.starting[name]
+		switch {
+		case l.want[lane] != name:
+			failed = errors.New("the lane was set elsewhere meanwhile")
+		case st == nil:
+			failed = errors.New("gave up")
+		case st.err != nil:
+			failed = st.err
+		case time.Since(start) >= liveStartTimeout:
+			failed = fmt.Errorf("no session in %v", liveStartTimeout)
+		case l.ctx.Err() != nil:
+			failed = l.ctx.Err()
+		}
+		if failed != nil {
+			break
+		}
+		ch := l.changed
+		l.mu.Unlock()
+		t := time.NewTimer(liveStartTimeout - time.Since(start))
+		select {
+		case <-ch:
+		case <-t.C:
+		case <-l.ctx.Done():
+		}
+		t.Stop()
+		l.mu.Lock()
+	}
+	if failed != nil {
+		if l.want[lane] == name {
+			l.want[lane] = was // as it was: the client for name is given up, unless another lane wants it
+			l.reconcileLocked()
+		}
+		l.mu.Unlock()
+		still := "still closed"
+		if prev != nil {
+			still = "still on " + prev.name
+		}
+		log.Printf("yamabiko: %scould not reach %q (%v); %s", lanePrefix(lane), name, failed, still)
+		return res, fmt.Errorf("could not reach %s (%v); %s", name, failed, still)
+	}
+	now := l.at[lane]
+	l.mu.Unlock()
+	if prev == now {
+		res.Already = true
+		return res, nil
+	}
+	res.TookMS = time.Since(start).Milliseconds()
+	if prev != nil {
+		res.Carried = l.underWay(prev)
+	}
+	res.RTTMS = now.t.Stats().MinRTT.Milliseconds()
+	return res, nil
+}
+
+func lanePrefix(lane string) string {
+	if lane == defaultLane {
+		return ""
+	}
+	return fmt.Sprintf("lane %q: ", lane)
+}
+
+// setLanes makes the lanes those of the config, each set to its exit and
+// routed as routing says, and returns at once: a lane's client is brought up
+// beside the others, for as long as it takes. A lane that is new is closed
+// until then; one set to another exit stays where it was. The default lane is
+// not among them.
+func (l *liveClient) setLanes(lanes map[string]string, routing *laneRouting) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.routing.Store(routing)
+	for lane, exit := range lanes {
+		if l.want[lane] != exit && !slices.Contains(l.names, exit) {
+			log.Printf("yamabiko: lane %q is set to %q, which is not a node of the config: it is closed, and its connections are refused, until it is set to one", lane, exit)
+		}
+	}
+	for lane := range l.want {
+		if _, keep := lanes[lane]; !keep && lane != defaultLane {
+			delete(l.want, lane)
+		}
+	}
+	for lane, exit := range lanes {
+		if lane != defaultLane {
+			l.want[lane] = exit
+		}
+	}
+	l.reconcileLocked()
+}
+
+// reconcileLocked brings what runs to what the lanes are set to. A lane goes
+// at once to a client that already runs for its exit; for an exit with none,
+// one is started. A start nobody wants any more is given up, and a client no
+// lane has is left to finish. The caller holds l.mu.
+func (l *liveClient) reconcileLocked() {
+	wanted := map[string]bool{}
+	for lane, exit := range l.want {
+		wanted[exit] = true
+		if r := l.at[lane]; r != nil && r.name == exit {
+			continue
+		}
+		if r := l.runningLocked(exit); r != nil {
+			l.assignLocked(lane, r)
+			continue
+		}
+		if l.starting[exit] == nil && slices.Contains(l.names, exit) && l.build != nil {
+			ctx, cancel := context.WithCancel(l.ctx)
+			st := &liveStart{cancel: cancel}
+			l.starting[exit] = st
+			go l.bringUp(ctx, exit, st)
+		}
+	}
+	for exit, st := range l.starting {
+		if !wanted[exit] {
+			st.cancel()
+			delete(l.starting, exit)
+		}
+	}
+	for lane, r := range l.at {
+		if _, ok := l.want[lane]; !ok {
+			delete(l.at, lane)
+			delete(l.refused, lane)
+			l.releaseLocked(r)
+		}
+	}
+}
+
+// runningLocked is the client that runs for an exit, whether a lane has it or
+// it is finishing.
+func (l *liveClient) runningLocked(exit string) *liveRun {
+	for _, r := range l.at {
+		if r.name == exit {
+			return r
+		}
+	}
+	for _, r := range l.old {
+		if r.name == exit {
+			return r
+		}
+	}
+	return nil
+}
+
+// assignLocked gives a lane's new connections to r.
+func (l *liveClient) assignLocked(lane string, r *liveRun) {
+	prev := l.at[lane]
+	l.at[lane] = r
+	l.old = slices.DeleteFunc(l.old, func(o *liveRun) bool { return o == r }) // back in use: retire lets it be
+	if lane == defaultLane {
+		l.mux.Activate(r.port)
+	}
+	if prev == nil {
+		log.Printf("yamabiko: %son %q", lanePrefix(lane), r.name)
+	} else {
+		log.Printf("yamabiko: %smoved to %q; connections under way finish on %q", lanePrefix(lane), r.name, prev.name)
+	}
+	l.releaseLocked(prev)
+	close(l.changed)
+	l.changed = make(chan struct{})
+	if l.moved != nil && lane != defaultLane {
+		go l.moved(lane)
+	}
+}
+
+// releaseLocked leaves r to finish its connections, if no lane has it.
+func (l *liveClient) releaseLocked(r *liveRun) {
+	if r == nil || slices.Contains(l.old, r) {
+		return
+	}
+	for _, o := range l.at {
+		if o == r {
+			return
+		}
+	}
+	l.old = append(l.old, r)
+	go l.retire(r)
+}
+
+// bringUp builds the client for an exit and starts it, again and again while
+// some lane is set to that exit, and gives the lanes set to it to the client
+// once its session is up.
+func (l *liveClient) bringUp(ctx context.Context, exit string, st *liveStart) {
+	late := time.AfterFunc(liveStartTimeout, func() {
+		if ctx.Err() == nil {
+			log.Printf("yamabiko: %q has not answered in %v; a lane set to it that has no other client is closed until it does", exit, liveStartTimeout)
+		}
+	})
+	defer late.Stop()
+	for wait := time.Second; ctx.Err() == nil; wait = min(2*wait, liveRetryMax) {
+		port := l.mux.Port()
+		t, offset, err := l.build(exit, port)
+		if err == nil {
+			cctx, cancel := context.WithCancel(l.ctx)
+			stop := context.AfterFunc(ctx, cancel) // giving the start up gives the client up
+			if err = t.Start(cctx); err == nil {
+				l.mu.Lock()
+				if stop() && l.starting[exit] == st {
+					delete(l.starting, exit)
+					st.cancel() // the start is over; the client has its own context now
+					r := &liveRun{t: t, port: port, cancel: cancel, name: exit, offset: offset, since: time.Now()}
+					for lane, e := range l.want {
+						if e == exit {
+							l.assignLocked(lane, r)
+						}
+					}
+					l.releaseLocked(r) // no lane took it after all: it is left to stop
+					l.mu.Unlock()
+					return
+				}
+				l.mu.Unlock()
+				err = context.Canceled
+			}
+			stop()
+			cancel()
+		}
+		l.mux.Retire(port)
+		if ctx.Err() != nil {
+			return
+		}
+		l.mu.Lock()
+		if st.err == nil {
+			log.Printf("yamabiko: could not bring up %q: %v", exit, err)
+		}
+		st.err = err
+		close(l.changed)
+		l.changed = make(chan struct{})
+		l.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
+// retire stops a client no lane has once its connections have gone quiet.
+func (l *liveClient) retire(r *liveRun) {
+	tick := time.NewTicker(liveRetireCheck)
+	defer tick.Stop()
+	deadline := time.Now().Add(liveMaxLinger)
+	for {
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		open := 0
+		if s, ok := r.t.(interface{ StreamsOpen() int }); ok {
+			open = s.StreamsOpen()
+		}
+		l.mu.Lock()
+		if !slices.Contains(l.old, r) {
+			l.mu.Unlock()
+			return // a lane has it again
+		}
+		if !(r.port.Quiet(liveQuiet) && open == 0) && !time.Now().After(deadline) {
+			l.mu.Unlock()
+			continue
+		}
+		l.old = slices.DeleteFunc(l.old, func(o *liveRun) bool { return o == r })
+		now := l.at[defaultLane].name
+		l.mu.Unlock()
+		left := l.mux.Flows(r.port)
+		l.mux.Retire(r.port)
+		r.cancel()
+		log.Printf("yamabiko: %q stopped; %d quiet connection(s) of it go on %q if they wake", r.name, left, now)
+		return
+	}
+}
+
+// Finishing says which clients no lane has are still carrying connections.
+func (l *liveClient) Finishing() []map[string]any {
+	l.mu.Lock()
+	old := slices.Clone(l.old)
+	l.mu.Unlock()
+	out := make([]map[string]any, 0, len(old))
+	for _, r := range old {
+		out = append(out, map[string]any{"name": r.name, "connections": l.underWay(r)})
+	}
+	return out
+}
+
+// underWay is how many connections r still carries: the flows the adapter
+// gave it as packets, and the streams open on it. TCP that ends here and is
+// opened by the exit (streams.tcp) is a stream and no flow, so the flows
+// alone would call a run with downloads on it idle.
+func (l *liveClient) underWay(r *liveRun) int {
+	n := l.mux.Flows(r.port)
+	if s, ok := r.t.(interface{ StreamsOpen() int }); ok {
+		n += s.StreamsOpen()
+	}
+	return n
+}
+
+// place is the mux's placer (relay.TunPlacer): a packet of a lane goes to
+// that lane's client, or nowhere while the lane is closed; the rest are the
+// default lane's, which the mux has already.
+func (l *liveClient) place(pkt []byte) (*relay.TunPort, bool) {
+	routing := l.routing.Load()
+	if routing == nil {
+		return nil, false
+	}
+	lane := routing.ofPacket(pkt)
+	if lane == defaultLane {
+		return nil, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := l.at[lane]; r != nil {
+		return r.port, true
+	}
+	l.refused[lane]++
+	return nil, true
+}
+
+// runTo is the client a connection to addr ("ip:port") goes by.
+func (l *liveClient) runTo(addr string) (*liveRun, error) {
+	lane := defaultLane
+	if routing := l.routing.Load(); routing != nil {
+		if ap, err := netip.ParseAddrPort(addr); err == nil {
+			lane = routing.ofAddr(ap.Addr().Unmap())
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if r := l.at[lane]; r != nil {
+		return r, nil
+	}
+	l.refused[lane]++
+	return nil, errLaneClosed
+}
+
+// laneView is one lane, for the control plane.
+type laneView struct {
+	Name        string  `json:"name"`
+	Exit        string  `json:"exit"`               // the exit it is set to
+	On          string  `json:"on,omitempty"`       // the exit that has its new connections; none: closed
+	Closed      bool    `json:"closed"`             // its connections are refused
+	RTTMS       int64   `json:"rtt_ms,omitempty"`   // that exit's round trip, as its session measures it
+	Loss        float64 `json:"loss"`               // and the loss its session sees (0 without FEC)
+	Connections int     `json:"connections"`        // carried by that exit's client, this lane's and others'
+	Refused     uint64  `json:"refused"`            // packets refused while it was closed
+	Problem     string  `json:"problem,omitempty"`  // why its exit's client is not up
+	Starting    bool    `json:"starting,omitempty"` // a client for the exit it is set to is being brought up
+}
+
+// Lanes lists the lanes the config named, by name; none without [lanes].
+func (l *liveClient) Lanes() []laneView {
+	type row struct {
+		v laneView
+		r *liveRun
+	}
+	l.mu.Lock()
+	rows := make([]row, 0, len(l.want))
+	for lane, exit := range l.want {
+		if lane == defaultLane {
+			continue
+		}
+		v := laneView{Name: lane, Exit: exit, Refused: l.refused[lane]}
+		r := l.at[lane]
+		if r != nil {
+			v.On = r.name
+		} else {
+			v.Closed = true
+		}
+		if st := l.starting[exit]; st != nil {
+			v.Starting = true
+			if st.err != nil {
+				v.Problem = st.err.Error()
+			}
+		} else if !slices.Contains(l.names, exit) {
+			v.Problem = "not a node of the config"
+		}
+		rows = append(rows, row{v, r})
+	}
+	l.mu.Unlock()
+	out := make([]laneView, 0, len(rows))
+	for _, x := range rows {
+		if x.r != nil { // outside the lock: these ask the client and the mux
+			st := x.r.t.Stats()
+			x.v.RTTMS, x.v.Loss = st.MinRTT.Milliseconds(), st.Loss
+			x.v.Connections = l.underWay(x.r)
+		}
+		out = append(out, x.v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// ActiveName is the exit or node in use.
+func (l *liveClient) ActiveName() string { return l.run().name }
+
+// relay.Transport, for the control plane and metrics: the active client's.
+func (l *liveClient) Start(context.Context) error {
+	return errors.New("yamabiko: liveClient starts its clients itself")
+}
+func (l *liveClient) Stats() relay.Stats     { return l.run().t.Stats() }
+func (l *liveClient) Hops() []link.HopStatus { return l.run().t.Hops() }
+func (l *liveClient) ServerCount() int       { return len(l.names) }
+
+func (l *liveClient) ActiveServer() int {
+	r := l.run()
+	if l.nodes || len(l.names) == 0 {
+		return slices.Index(l.names, r.name)
+	}
+	return (r.offset + r.t.ActiveServer()) % len(l.names)
+}
+
+// SwitchTo moves to exit i.
+func (l *liveClient) SwitchTo(i int) error {
+	if i < 0 || i >= len(l.names) {
+		return fmt.Errorf("exit index %d out of range", i)
+	}
+	_, err := l.Move(l.names[i])
+	return err
+}
+
+func (l *liveClient) Paths() []link.PathStat {
+	if p, ok := l.run().t.(interface{ Paths() []link.PathStat }); ok {
+		return p.Paths()
+	}
+	return nil
+}
+
+// Streams go on the client the destination's lane has: the active one's,
+// for a destination of no lane.
+func (l *liveClient) StreamsAvailable() bool {
+	so, ok := l.run().t.(streamOpener)
+	return ok && so.StreamsAvailable()
+}
+
+// openerTo is the client that opens streams to addr; nil when its lane is
+// closed.
+func (l *liveClient) openerTo(addr netip.Addr) relay.Transport {
+	r, err := l.runTo(netip.AddrPortFrom(addr, 0).String())
+	if err != nil {
+		return nil
+	}
+	return r.t
+}
+
+func (l *liveClient) OpenStream(addr string) (net.Conn, error) {
+	r, err := l.runTo(addr)
+	if err != nil {
+		return nil, err
+	}
+	if so, ok := r.t.(streamOpener); ok {
+		return so.OpenStream(addr)
+	}
+	return nil, relay.ErrNoStreams
+}
+
+func (l *liveClient) DatagramsAvailable() bool {
+	do, ok := l.run().t.(datagramOpener)
+	return ok && do.DatagramsAvailable()
+}
+
+func (l *liveClient) OpenUDP(addr string) (relay.DatagramFlow, error) {
+	r, err := l.runTo(addr)
+	if err != nil {
+		return nil, err
+	}
+	if do, ok := r.t.(datagramOpener); ok {
+		return do.OpenUDP(addr)
+	}
+	return nil, relay.ErrNoStreams
+}
