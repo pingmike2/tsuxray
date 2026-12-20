@@ -3,6 +3,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <mach/mach.h>
+#include <mach/task_info.h>
 #include <os/proc.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -92,4 +94,14 @@ void tsx_capture_stderr(const char *path)
 {
     FILE *f = freopen(path, "w", stderr);
     if (f) setvbuf(f, NULL, _IONBF, 0);
+}
+
+/* 本进程当前的真实内存足迹（字节）——jetsam 看的是这个数，不是 RSS。 */
+unsigned long long tsx_footprint(void)
+{
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
+        return 0;
+    return (unsigned long long)info.phys_footprint;
 }

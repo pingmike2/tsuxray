@@ -458,7 +458,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         MirrorStore.write(Mirror(
             mode: mode, time: Date(), running: false, coreError: "",
             statusBody: "",
-            logs: "阶段「\(phase)」已 \(seconds) 秒 可用内存 \(tsx_available_memory() / 1048576)MB\n\(coreLog)",
+            logs: "阶段「\(phase)」已 \(seconds) 秒 可用 \(tsx_available_memory() / 1048576)MB / 实际足迹 \(tsx_footprint() / 1048576)MB\n\(coreLog)",
             messages: 0, reads: 0, writes: 0, reply: nil))
     }
 

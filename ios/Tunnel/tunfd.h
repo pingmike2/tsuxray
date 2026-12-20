@@ -13,4 +13,7 @@ void tsx_install_crash_handler(const char *path);
 /* Redirects the extension's stderr to path (Go's panics are printed there). */
 void tsx_capture_stderr(const char *path);
 
+/* The process's current real memory footprint, in bytes. */
+unsigned long long tsx_footprint(void);
+
 #endif
