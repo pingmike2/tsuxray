@@ -28,6 +28,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var probing = false
     /// 普通节点没有 /status，就经隧道打一次 204 看看延迟
     @Published private(set) var tunnelDelayMs: Int?
+    /// 扩展回消息的情况：ok / HTTP xxx / 扩展没有回应（给界面排查用）
+    @Published private(set) var channel = ""
 
     private var manager: NETunnelProviderManager?
     private var sampleAt: Date?
@@ -53,7 +55,16 @@ final class TunnelManager: ObservableObject {
     func load() async {
         do {
             let all = try await NETunnelProviderManager.loadAllFromPreferences()
-            manager = all.first
+            // 装新包、重复连接可能留下好几条 VPN 配置。挑正在连的那条（没有就挑 TsuXray 的），
+            // 其余删掉——否则拿到一条没用的旧配置，状态和扩展消息全对不上。
+            let live = all.first {
+                $0.connection.status != .disconnected && $0.connection.status != .invalid
+            }
+            let chosen = live ?? all.first { $0.localizedDescription == "TsuXray" } ?? all.first
+            for extra in all where extra !== chosen {
+                try? await extra.removeFromPreferences()
+            }
+            manager = chosen
             if let manager { follow(manager) }
             adoptMode()
         } catch {
@@ -191,7 +202,11 @@ final class TunnelManager: ObservableObject {
         }
 
         do {
-            let manager = self.manager ?? NETunnelProviderManager()
+            var loaded = self.manager
+            if loaded == nil {
+                loaded = try? await NETunnelProviderManager.loadAllFromPreferences().first
+            }
+            let manager = loaded ?? NETunnelProviderManager()
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = Shared.tunnelBundleID
             proto.serverAddress = serverAddress
@@ -248,11 +263,18 @@ final class TunnelManager: ObservableObject {
 
     func refresh() async {
         if activeMode.isEmpty { adoptMode() }
-        if activeMode == "tsubasa",
-           let answer = await control("GET", "/status"), answer.status == 200 {
-            take(status: answer.body)
+        if activeMode == "tsubasa" {
+            if let answer = await control("GET", "/status") {
+                channel = answer.status == 200 ? "ok" : "HTTP \(answer.status)"
+                if answer.status == 200 { take(status: answer.body) }
+            } else {
+                channel = "扩展没有回应"
+            }
         } else if activeMode == "xray" {
             await measureTunnelDelay()
+            channel = tunnelDelayMs == nil ? "扩展没有回应" : "ok"
+        } else {
+            channel = "不知道隧道是什么模式"
         }
         if let data = await send(TunnelRequest(op: "logs")),
            let text = String(data: data, encoding: .utf8), !text.isEmpty {

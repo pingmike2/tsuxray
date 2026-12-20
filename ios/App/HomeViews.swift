@@ -136,6 +136,10 @@ struct HomeView: View {
                     if let problem = tunnel.problem {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
+                    if tunnel.connected && !tunnel.channel.isEmpty && tunnel.channel != "ok" {
+                        Text("读不到隧道状态：\(tunnel.channel)（模式 \(tunnel.activeMode.isEmpty ? "?" : tunnel.activeMode)）")
+                            .font(.caption).foregroundColor(.orange)
+                    }
                     if !tunnel.warnings.isEmpty {
                         Text(tunnel.warnings.joined(separator: "\n"))
                             .font(.caption).foregroundColor(.orange)
