@@ -69,6 +69,20 @@ struct Node: Codable, Identifiable, Hashable {
         default: return type
         }
     }
+    /// 核心的 subscribe 会拒收的节点（一个坏节点会让整份配置被拒，所有节点都连不上）。
+    /// 返回原因；nil 表示这个节点能进 nodes 列表。
+    var tsubasaInvalidReason: String? {
+        guard isTsubasa else { return nil }
+        let lk = look == "none" ? "" : look
+        if !lk.isEmpty {
+            if sni.isEmpty { return "look 节点缺 sni（伪装域名）" }
+            if lk == "quic" && transport == "tcp" { return "look=quic 只能走 udp" }
+            if lk == "tls" && transport != "tcp" { return "look=tls 只能走 tcp" }
+        }
+        if !via.isEmpty && transport == "tcp" { return "via 中转只能走 udp" }
+        return nil
+    }
+
     /// 节点改了以后，旧连接要重建
     var fingerprintKey: String {
         [type, endpoint, password, uuid, String(alterId), method, username, security, sni,

@@ -101,7 +101,9 @@ enum ConfigBuilder {
         for item in plan where !ordered.contains(where: { $0.id == item.node.id }) {
             ordered.append(item.node)
         }
-        for item in nodes where item.isTsubasa && !ordered.contains(where: { $0.id == item.id }) {
+        // 核心的 subscribe 会在第一个坏节点上拒掉整份配置：坏节点不进 nodes 列表。
+        for item in nodes where item.isTsubasa && item.tsubasaInvalidReason == nil
+            && !ordered.contains(where: { $0.id == item.id }) {
             ordered.append(item)
         }
         var used = Set<String>()

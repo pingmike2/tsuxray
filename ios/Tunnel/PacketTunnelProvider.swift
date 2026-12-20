@@ -374,10 +374,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             coreError = TsuxrayTsubasaLastError()
         }
+        // tsubasa 的核心日志也要进 mirror：之前这里写死空串，所以 App 里日志永远是空的
+        if mode == "tsubasa" {
+            let fresh = TsuxrayTsubasaLogs()
+            if !fresh.isEmpty { _ = note(fresh) }
+        }
         MirrorStore.write(Mirror(
             mode: mode, time: Date(), running: running, coreError: coreError,
             statusBody: statusBody,
-            logs: mode == "tsubasa" ? "" : note(nil, read: true),
+            logs: note(nil, read: true),
             messages: counts.0, reads: counts.1, writes: adapter.writtenCount, reply: reply))
     }
 

@@ -186,6 +186,11 @@ final class TunnelManager: ObservableObject {
         var provider: [String: Any] = [Shared.modeKey: node.isTsubasa ? "tsubasa" : "xray"]
         var serverAddress = node.endpoint
         if node.isTsubasa {
+            // 当前节点本身会被核心拒收（整份配置会被拒，报错只说第一个坏节点）——先说清楚
+            if let why = node.tsubasaInvalidReason {
+                problem = "节点「\(node.title)」\(why)，核心会拒绝整份配置。到节点编辑页补上 sni，或重新导入链接。"
+                return
+            }
             let toml = ConfigBuilder.yamabikoConfig(
                 node: node, nodes: nodes, groups: groups, settings: settings, rules: rules)
             let derived = await Task.detached(priority: .userInitiated) { () -> (String, String?) in
