@@ -13,10 +13,18 @@
 package tsuxray
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"sync"
+	"time"
+
+	"github.com/AFK-in-RL/tsubasa/crypto"
+	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/AFK-in-RL/tsubasa/streamconn"
 
 	yam "github.com/AFK-in-RL/yamabiko/mobile"
 	libxray "github.com/xtls/libxray"
@@ -185,4 +193,68 @@ func FreePorts(count int) (string, error) {
 		return "", errors.New("no free port was found")
 	}
 	return fmt.Sprint(ports.Ports[0]), nil
+}
+
+// ------------------------------------------------------------- probe ------
+
+// TsubasaProbeResult is one node's probe answer.
+type TsubasaProbeResult struct {
+	Name  string `json:"name"`
+	OK    bool   `json:"ok"`
+	RTTms int64  `json:"rtt_ms"`
+}
+
+// TsubasaProbe asks each tsubasa node for its round trip (relay probe).
+// The input is a JSON array of {"name","server","password","transport","obfs","sni"}
+// -- only what a probe needs. It must be called from the application, not the
+// extension: deriving a node's key takes 64 MiB.
+func TsubasaProbe(nodesJSON string) string {
+	type node struct {
+		Name      string `json:"name"`
+		Server    string `json:"server"`
+		Password  string `json:"password"`
+		Transport string `json:"transport"`
+		Obfs      bool   `json:"obfs"`
+		SNI       string `json:"sni"`
+	}
+	var list []node
+	if err := json.Unmarshal([]byte(nodesJSON), &list); err != nil {
+		return "[]"
+	}
+	out := make([]TsubasaProbeResult, len(list))
+	sem := make(chan struct{}, 2) // 每次派生密钥要 64 MiB，别一次开太多
+	var wg sync.WaitGroup
+	for i, n := range list {
+		out[i] = TsubasaProbeResult{Name: n.Name}
+		wg.Add(1)
+		go func(i int, n node) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			transport := n.Transport
+			if transport == "" || transport == "auto" {
+				transport = "udp"
+			}
+			cfg := relay.Config{PSK: crypto.DerivePSK(n.Password), MaxWire: 1452, Obfs: n.Obfs}
+			if n.Obfs {
+				cfg.ObfsPrefix = "tls"
+			}
+			var tlsConf *tls.Config
+			if transport == "tcp" && n.SNI != "" {
+				tlsConf = streamconn.ClientTLSConfig(n.SNI, true)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if rtt, err := relay.Probe(ctx, n.Server, cfg, transport, tlsConf); err == nil {
+				out[i].OK = true
+				out[i].RTTms = rtt.Milliseconds()
+			}
+		}(i, n)
+	}
+	wg.Wait()
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
 }

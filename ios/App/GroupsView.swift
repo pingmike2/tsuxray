@@ -4,6 +4,7 @@ import SwiftUI
 /// 组里可以放多个节点，随时换「这个组用哪个节点」。
 struct GroupsView: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var tunnel: TunnelManager
     @State private var newGroup: NodeGroup?
 
     var body: some View {
@@ -57,7 +58,20 @@ struct GroupsView: View {
 
     private func summary(_ group: NodeGroup) -> String {
         let current = group.selectedNode(in: state.nodes)?.title ?? "未选节点"
-        return "用 \(current) · \(group.nodeIDs.count) 个节点"
+        var text = "用 \(current) · \(group.nodeIDs.count) 个节点"
+        if let tag = laneTag(group) {
+            if let ms = tunnel.laneRtt[tag] { text += " · \(ms) ms" }
+            if let problem = tunnel.laneProblem[tag] { text += " · \(problem)" }
+            if let count = tunnel.laneConnections[tag], count > 0 { text += " · \(count) 连接" }
+        }
+        return text
+    }
+
+    /// 分组在隧道里的 lane 名（连上之后才有）
+    private func laneTag(_ group: NodeGroup) -> String? {
+        if let tag = tunnel.laneTags[group.name] { return tag }
+        let lowered = group.name.lowercased()
+        return tunnel.laneTags.first { $0.key.lowercased() == lowered }?.value
     }
 }
 

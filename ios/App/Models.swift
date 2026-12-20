@@ -199,6 +199,39 @@ enum RuleParser {
         return groupAction(name)
     }
 
+    /// rule-provider 里 classical 的行：可能根本没有策略栏
+    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），
+    /// 策略由引用它的 RULE-SET 给。之前按普通规则解析会抛错、整行被静默丢掉——
+    /// 这就是「在线规则不生效」的原因。
+    static func parseClassical(_ line: String, action: String) -> ManualRule? {
+        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        guard let head = parts.first?.uppercased() else { return nil }
+        switch head {
+        case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: action, expanded: true)
+        case "IP-CIDR", "IP-CIDR6":
+            guard parts.count >= 2, isIPValue(parts[1]) else { return nil }
+            var value = parts[1]
+            if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
+            let noResolve = parts.dropFirst(2).contains { $0.uppercased().contains("NO-RESOLVE") }
+            return ManualRule(kind: .cidr, value: value, action: action,
+                              noResolve: noResolve, expanded: true)
+        case "GEOIP":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: action, expanded: true)
+        case "GEOSITE":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: action, expanded: true)
+        case "MATCH":
+            return ManualRule(kind: .match, value: "", action: action, expanded: true)
+        default:
+            return nil
+        }
+    }
+
     static func isIPValue(_ value: String) -> Bool {
         let v = value.contains("/") ? String(value.split(separator: "/")[0]) : value
         var addr = in_addr()
@@ -434,6 +467,8 @@ enum RuleExpander {
             if !cidr.contains("/") { cidr += cidr.contains(":") ? "/128" : "/32" }
             return ManualRule(kind: .cidr, value: cidr, action: action, expanded: true)
         default: // classical
+            // 不带策略栏的写法（Clash 的 rule-provider 大多如此）
+            if let rule = RuleParser.parseClassical(line, action: action) { return rule }
             guard let parsed = try? RuleParser.parseLine(line, number: 0) else { return nil }
             var rule = parsed
             rule.action = action

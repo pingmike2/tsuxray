@@ -152,7 +152,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="ios-v0.2.4"
+          TAG="ios-v0.2.5"
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" TsuXray.ipa \
             --title "TsuXray iOS ${TAG}" \

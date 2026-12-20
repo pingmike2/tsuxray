@@ -79,6 +79,39 @@ struct HomeView: View {
                                 .font(.system(.footnote, design: .monospaced))
                         }
                     }
+                    if tunnel.connected && tunnel.rttMs > 0 {
+                        HStack {
+                            Text("延迟")
+                            Spacer()
+                            Text(String(format: "%.0f ms", tunnel.rttMs)
+                                 + (tunnel.minRttMs > 0 ? String(format: "（最低 %.0f）", tunnel.minRttMs) : ""))
+                                .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
+                    if tunnel.connected && tunnel.btlbwMbps > 0 {
+                        HStack {
+                            Text("估计带宽")
+                            Spacer()
+                            Text(String(format: "%.1f Mbps", tunnel.btlbwMbps))
+                                .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
+                    if tunnel.connected && tunnel.lossPct > 0.05 {
+                        HStack {
+                            Text("丢包")
+                            Spacer()
+                            Text(String(format: "%.1f%%", tunnel.lossPct))
+                                .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
+                    if tunnel.connected, let delay = tunnel.tunnelDelayMs {
+                        HStack {
+                            Text("延迟")
+                            Spacer()
+                            Text("\(delay) ms")
+                                .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
                     Button(action: toggle) {
                         HStack {
                             Spacer()
@@ -195,6 +228,11 @@ struct NodesView: View {
                                     Text(node.title).foregroundColor(.primary)
                                     Text("\(node.typeLabel) · \(node.endpoint)")
                                         .font(.caption).foregroundColor(.secondary)
+                                    if let ms = tunnel.nodeLatency[node.id] {
+                                        Text(ms > 0 ? "\(ms) ms" : (node.isTsubasa ? "超时" : "未测（只支持 tsubasa 节点）"))
+                                            .font(.caption)
+                                            .foregroundColor(ms > 0 ? .green : .secondary)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -238,6 +276,10 @@ struct NodesView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
+                        Button(tunnel.probing ? "测速中…" : "节点测速") {
+                            Task { await tunnel.probeNodes(state.nodes) }
+                        }
+                        .disabled(tunnel.probing || state.nodes.isEmpty)
                         Button("手动添加") { editing = Node() }
                         ForEach(["tsubasa", "vless", "vmess", "trojan", "ss", "socks"], id: \.self) { type in
                             Button(type.uppercased()) {

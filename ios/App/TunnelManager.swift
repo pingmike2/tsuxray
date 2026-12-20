@@ -13,6 +13,19 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var bytesDown: Int64 = 0
     @Published private(set) var activeMode = ""
     @Published var warnings: [String] = []
+    // 隧道质量（/status 的 stats）+ 每个分组的延迟（lanes）
+    @Published private(set) var rttMs: Double = 0
+    @Published private(set) var minRttMs: Double = 0
+    @Published private(set) var btlbwMbps: Double = 0
+    @Published private(set) var lossPct: Double = 0
+    @Published private(set) var laneRtt: [String: Int64] = [:]
+    @Published private(set) var laneProblem: [String: String] = [:]
+    @Published private(set) var laneConnections: [String: Int] = [:]
+    @Published private(set) var laneTags: [String: String] = [:]   // 分组名 → lane 名（g1…）
+    @Published private(set) var nodeLatency: [UUID: Int64] = [:]   // 节点 id → 毫秒（0 = 不通）
+    @Published private(set) var probing = false
+    /// 普通节点没有 /status，就经隧道打一次 204 看看延迟
+    @Published private(set) var tunnelDelayMs: Int?
 
     private var manager: NETunnelProviderManager?
     private var observer: NSObjectProtocol?
@@ -69,6 +82,14 @@ final class TunnelManager: ObservableObject {
         case .disconnected, .invalid:
             bytesUp = 0
             bytesDown = 0
+            rttMs = 0
+            minRttMs = 0
+            btlbwMbps = 0
+            lossPct = 0
+            tunnelDelayMs = nil
+            laneRtt = [:]
+            laneProblem = [:]
+            laneConnections = [:]
         default:
             break
         }
@@ -101,6 +122,17 @@ final class TunnelManager: ObservableObject {
         // 规则里写到的分组：没建组/组里没节点都只给提示，规则退回 PROXY。
         let groupPlan = ConfigBuilder.resolveGroups(rules: rules, groups: groups, nodes: nodes)
         warnings += groupPlan.warnings
+        var tags: [String: String] = [:]
+        for item in groupPlan.resolved { tags[item.name] = item.tag }
+        laneTags = tags
+        laneRtt = [:]
+        laneProblem = [:]
+        laneConnections = [:]
+        rttMs = 0
+        minRttMs = 0
+        btlbwMbps = 0
+        lossPct = 0
+        tunnelDelayMs = nil
 
         var provider: [String: Any] = [Shared.modeKey: node.isTsubasa ? "tsubasa" : "xray"]
         var serverAddress = node.endpoint
@@ -186,6 +218,8 @@ final class TunnelManager: ObservableObject {
         if activeMode == "tsubasa",
            let answer = await control("GET", "/status"), answer.status == 200 {
             take(status: answer.body)
+        } else if activeMode == "xray" {
+            await measureTunnelDelay()
         }
         if let data = await send(TunnelRequest(op: "logs")),
            let text = String(data: data, encoding: .utf8), !text.isEmpty {
@@ -202,5 +236,76 @@ final class TunnelManager: ObservableObject {
         let stats = json["stats"] as? [String: Any] ?? [:]
         bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
         bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
+        rttMs = (stats["rtt_ms"] as? NSNumber)?.doubleValue ?? 0
+        minRttMs = (stats["min_rtt_ms"] as? NSNumber)?.doubleValue ?? 0
+        btlbwMbps = (stats["btlbw_mbps"] as? NSNumber)?.doubleValue ?? 0
+        lossPct = (stats["loss_pct"] as? NSNumber)?.doubleValue ?? 0
+        var rtt: [String: Int64] = [:]
+        var problem: [String: String] = [:]
+        var connections: [String: Int] = [:]
+        for lane in (json["lanes"] as? [[String: Any]]) ?? [] {
+            guard let name = lane["name"] as? String else { continue }
+            if let value = lane["rtt_ms"] as? NSNumber { rtt[name] = value.int64Value }
+            if let text = lane["problem"] as? String, !text.isEmpty { problem[name] = text }
+            if let value = lane["connections"] as? NSNumber { connections[name] = value.intValue }
+        }
+        laneRtt = rtt
+        laneProblem = problem
+        laneConnections = connections
+    }
+
+    /// 普通节点模式没有 /status：经隧道要一次 204，量个大概延迟（每 4 秒最多一次）。
+    private var lastDelayTest = Date.distantPast
+    private func measureTunnelDelay() async {
+        guard Date().timeIntervalSince(lastDelayTest) >= 4 else { return }
+        lastDelayTest = Date()
+        guard let url = URL(string: "https://www.gstatic.com/generate_204") else { return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 4
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let started = Date()
+        do {
+            _ = try await URLSession.shared.data(for: request)
+            tunnelDelayMs = Int(Date().timeIntervalSince(started) * 1000)
+        } catch {
+            tunnelDelayMs = nil
+        }
+    }
+
+    /// 给节点测延迟。tsubasa 节点用核心的 relay probe（派生密钥要 64 MiB，只能在 App 进程里做）；
+    /// 探测走节点服务器地址，适配器把这些地址当成 outside（VPN 外），连着也能测。
+    func probeNodes(_ nodes: [Node]) async {
+        guard !probing else { return }
+        let targets = nodes.filter { $0.isTsubasa }
+        guard !targets.isEmpty else { return }
+        var list: [[String: Any]] = []
+        for node in targets {
+            list.append([
+                "name": node.id.uuidString,
+                "server": node.endpoint,
+                "password": node.password,
+                "transport": node.transport == "tcp" ? "tcp" : "udp",
+                "obfs": node.obfs,
+                "sni": node.sni,
+            ])
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: list),
+              let text = String(data: data, encoding: .utf8) else { return }
+        probing = true
+        let answer = await Task.detached(priority: .userInitiated) {
+            TsuxrayTsubasaProbe(text)
+        }.value
+        var result = nodeLatency
+        if let raw = answer.data(using: .utf8),
+           let rows = try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]] {
+            for row in rows {
+                guard let name = row["name"] as? String, let id = UUID(uuidString: name) else { continue }
+                let ok = (row["ok"] as? Bool) ?? false
+                let ms = (row["rtt_ms"] as? NSNumber)?.int64Value ?? 0
+                result[id] = ok ? max(1, ms) : 0
+            }
+        }
+        nodeLatency = result
+        probing = false
     }
 }

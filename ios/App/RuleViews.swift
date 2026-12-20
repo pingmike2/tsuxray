@@ -194,7 +194,7 @@ struct ProviderEditor: View {
                         ForEach(behaviors, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Section(footer: Text("domain: 每行一个域名（+.example.com = 后缀，example.com = 域名本身）；ipcidr: 每行一个 CIDR；classical: 每行一条完整规则（DOMAIN-SUFFIX,xxx 等）。")) {
+                Section(footer: Text("domain: 每行一个域名（+.example.com = 后缀，example.com = 域名本身）；ipcidr: 每行一个 CIDR；classical: 每行一条 Clash 规则（DOMAIN-SUFFIX,xxx 这类，带不带最后一栏策略都行，策略用 RULE-SET 里写的那个）。")) {
                     EmptyView()
                 }
             }

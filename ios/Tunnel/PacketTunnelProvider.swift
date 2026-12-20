@@ -22,6 +22,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var stopping = false
     private var diagnostics: [String] = []
     private let diagnosticsLock = NSLock()
+    // 读包循环：用代数（generation）认旧的 readPackets 回调，醒来或丢包时重新挂上
+    private let readLock = NSLock()
+    private var readGeneration = 0
+    private var readArmed = false
+    private var lastRead = Date()
 
     // MARK: - 生命周期
 
@@ -60,6 +65,23 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 _ = TsuxrayStopXray()
             }
             completionHandler()
+        }
+    }
+
+    // MARK: - 休眠与唤醒
+    //
+    // 锁屏后系统会把扩展挂起，挂起前挂着的 readPackets 回调会被丢掉；
+    // 亮屏回来没人再挂新的读包，隧道就成了「连着但没流量」。所以醒来时
+    // 换代重挂一次，平时 2 秒的巡检发现读包链断了也会补挂。
+
+    override func sleep() async {
+        note("系统要休眠")
+    }
+
+    override func wake() {
+        note("系统唤醒，重新挂读包")
+        if mode == "tsubasa", reading, !stopping {
+            read()
         }
     }
 
@@ -276,14 +298,44 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - 包
 
-    /// 适配器一直读：每个包交给 tsubasa 核心
+    /// 适配器一直读：每个包交给 tsubasa 核心。
+    /// 每次挂读都拿一个新代数，旧的 readPackets 回调（休眠前挂的）回来时认不上就丢掉，
+    /// 不会两个循环同时跑。
     private func read() {
+        readLock.lock()
+        readGeneration += 1
+        let generation = readGeneration
+        readArmed = true
+        lastRead = Date()
+        readLock.unlock()
+
         packetFlow.readPackets { [weak self] packets, _ in
-            guard let self, self.reading else { return }
+            guard let self else { return }
+            self.readLock.lock()
+            if generation != self.readGeneration {
+                self.readLock.unlock()
+                return
+            }
+            self.readArmed = false
+            self.lastRead = Date()
+            let live = self.reading
+            self.readLock.unlock()
+            guard live else { return }
             for packet in packets {
                 TsuxrayInputTsubasaPacket(packet)
             }
             self.read()
+        }
+    }
+
+    /// 读包链断了（很久没拿到回调）就补挂一条
+    private func rearmReadIfStale() {
+        readLock.lock()
+        let stale = readArmed && Date().timeIntervalSince(lastRead) > 6
+        readLock.unlock()
+        if stale {
+            note("读包链超过 6 秒没动静，重新挂上")
+            read()
         }
     }
 
@@ -294,7 +346,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         timer.setEventHandler { [weak self] in
             guard let self, self.reading, !self.stopping else { return }
             if self.mode == "tsubasa" {
-                if TsuxrayTsubasaRunning() { return }
+                if TsuxrayTsubasaRunning() {
+                    self.rearmReadIfStale()
+                    return
+                }
                 let why = TsuxrayTsubasaLastError()
                 self.reading = false
                 self.cancelTunnelWithError(self.problem(why.isEmpty ? "隧道已结束" : why))
