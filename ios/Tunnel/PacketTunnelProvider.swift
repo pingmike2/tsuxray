@@ -29,6 +29,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var phaseAt = Date()
     private var heartbeat: DispatchSourceTimer?
     private var coreLog = ""              // 启动阶段攒的核心日志（心跳里一并写进快照）
+    private var startSettled = false     // startTunnel 是否已给出结果（成功或失败）
     private var tracePath: String?       // 一步一行的痕迹文件（崩溃/被杀也留得下）
     private var lastCommandID = ""      // 已经处理过的指令，别重复执行
     private var reply: CommandReply?
@@ -55,6 +56,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // 每次连接重新开始记，别混上一次的
             unlink(tracePath ?? "")
             tsx_trace(tracePath, "enter startTunnel")
+        }
+        // 兜底：拉起流程 30 秒还没个结果就报错结束，别让系统超时杀（那样什么痕迹都没有）
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, !self.startSettled else { return }
+            self.startSettled = true
+            let text = "30 秒还没起来：卡在「\(self.phase)」，trace=\(self.traceTail())"
+            self.note(text)
+            tsx_trace(self.tracePath, "watchdog: " + text)
+            // 用 cancelTunnelWithError 结束，系统才会把这次失败收干净
+            self.cancelTunnelWithError(self.problem(text))
         }
         // 一进来就落快照：App 靠它判断扩展有没有被拉起（连不上时最要紧的信息）
         let configText = (conf[Shared.configKey] as? String) ?? (conf[Shared.xrayKey] as? String) ?? ""
@@ -159,9 +170,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         DispatchQueue.global(qos: .userInitiated).async {
             self.applyFromConfig(config) { error in
                 if let error {
+                    tsx_trace(self.tracePath, "applyFromConfig failed: \(error.localizedDescription)")
                     completionHandler(self.problem("适配器建立失败: \(error.localizedDescription)"))
                     return
                 }
+                tsx_trace(self.tracePath, "applyFromConfig done")
                 // setTunnelNetworkSettings 的回调在主线程上：TsuxrayStartTsubasaFD
                 // 要阻塞最多 20 秒等核心起来，堵住主线程会被系统 watchdog 当场杀掉
                 // （无崩溃报告、无日志、足迹只有几 MB）。所以丢回后台线程。
@@ -210,6 +223,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.heartbeat = nil
                 self.reading = true
                 self.watchCore()
+                self.startSettled = true
                 completionHandler(nil)
                 }
             }
@@ -233,7 +247,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         dns.matchDomains = [""]
         settings.dnsSettings = dns
         settings.mtu = NSNumber(value: 1380)
-        setTunnelNetworkSettings(settings) { error in done(error) }
+
+        // 回调不一定回来（Apple 的 setTunnelNetworkSettings 在某些情况下不调
+        // completionHandler）——卡在这里就没有任何日志、没有任何错误，连接直接
+        // 失败。所以加一个 3 秒兜底：回调先到用回调的结果，没到就按成功继续，
+        // 后面 tsx_utun_fd() 拿不到 fd 会当场报出来。
+        var finished = false
+        let lock = NSLock()
+        func finish(_ error: Error?) {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            done(error)
+        }
+        setTunnelNetworkSettings(settings) { error in finish(error) }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3) {
+            lock.lock()
+            let pending = !finished
+            lock.unlock()
+            if pending {
+                tsx_trace(self.tracePath, "setTunnelNetworkSettings 回调 3 秒没回来，继续往下走")
+                finish(nil)
+            }
+        }
     }
 
     /// 配置里 nodes 那一行各个节点的服务器 IP（逗号分隔的 tsubasa://...@host:port）。
@@ -360,6 +397,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     self.cancelTunnelWithError(self.problem("tun2socks 退出 (\(code))"))
                 }
             }
+            self.startSettled = true
             completionHandler(nil)
         }
     }
@@ -476,6 +514,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return dir.path
     }
 
+    /// trace 文件的最后几行（30 秒兜底时报出卡在哪）
+    private func traceTail() -> String {
+        guard let path = tracePath,
+              let text = try? String(contentsOfFile: path, encoding: .utf8) else { return "无" }
+        let lines = text.split(separator: "\n").map(String.init)
+        return lines.suffix(3).joined(separator: " | ")
+    }
+
     /// 阶段心跳：把"走到哪一步、这一步已多久"写进快照。
     /// 扩展在启动途中被系统杀掉时，这是它留下的最后一句。
     private func setPhase(_ name: String) {
@@ -518,6 +564,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func problem(_ text: String) -> NSError {
+        startSettled = true
         // 先停心跳：不然 1 秒后心跳会把这里的错误文本盖掉，App 只看到「阶段…」
         heartbeat?.cancel()
         heartbeat = nil
