@@ -90,6 +90,30 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
 		}
 	}()
+	// The mobile package reads packets for the core out of a channel that its
+	// InputPacket fills, and writes what the core gives it through the
+	// PacketFlow we pass. So: read the adapter ourselves in Go and feed
+	// InputPacket, and let the flow take the core's packets straight to the
+	// adapter. Both directions stay in this process; nothing crosses the
+	// binding per packet.
+	stop := make(chan struct{})
+	go func() {
+		defer close(stop)
+		for {
+			pkt, rerr := dev.ReadPacket()
+			if rerr != nil {
+				return
+			}
+			if len(pkt) == 0 {
+				continue
+			}
+			yam.InputPacket(pkt)
+		}
+	}()
+	defer func() {
+		_ = dev.Close()
+		<-stop
+	}()
 	return yam.StartTunnel(config, stateDir, flowAdapter{dev})
 }
 

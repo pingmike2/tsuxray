@@ -124,7 +124,9 @@ final class TunnelManager: ObservableObject {
             if let started = connectStartedAt {
                 connectStartedAt = nil
                 if Date().timeIntervalSince(started) < 90 {
-                    if let trace = Self.takeTrace() {
+                    if let log = Self.takeCoreLog() {
+                        problem = "核心日志：\(log)"
+                    } else if let trace = Self.takeTrace() {
                         problem = "扩展走到：\(trace)"
                     } else if let crash = Self.takeCrashReport() {
                         problem = "扩展崩溃了：\(crash)"
@@ -365,6 +367,17 @@ final class TunnelManager: ObservableObject {
         else { return nil }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("tunnel-crash.txt"))
         return text
+    }
+
+    /// 核心自己打的日志（落盘的，进程被杀也留得下）
+    private static func takeCoreLog() -> String? {
+        guard let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+              let text = try? String(contentsOf: dir.appendingPathComponent("core-log.txt"),
+                                     encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return String(text.suffix(500))
     }
 
     /// 扩展一步一行的痕迹（崩溃/被系统杀掉也留得下，比快照可靠）

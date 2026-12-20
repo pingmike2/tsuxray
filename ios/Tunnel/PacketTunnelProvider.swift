@@ -173,6 +173,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 self.setPhase("调用 StartTsubasaFD（fd=\(fd)，等核心启动）")
                 tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(fd) config=\(config.count) chars")
+                // 核心的日志也落盘：进程被杀时内存里那份就没了
+                if let dir = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
+                    var logError: NSError?
+                    if !TsuxraySetLogFile(dir.appendingPathComponent("core-log.txt").path, &logError) {
+                        tsx_trace(self.tracePath, "log file failed: \(logError?.localizedDescription ?? "?")")
+                    }
+                }
                 var startError: NSError?
                 let settings = TsuxrayStartTsubasaFD(config, state, Int(fd), &startError)
                 tsx_trace(self.tracePath, "after TsuxrayStartTsubasaFD -> \(settings.count) chars, err=\(startError?.localizedDescription ?? "nil")")
