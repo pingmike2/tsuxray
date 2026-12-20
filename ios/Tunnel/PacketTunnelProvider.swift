@@ -199,19 +199,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
                     return
                 }
-                // 交给 Go 的必须是 dup 出来的一份（WireGuard / mobile_nebula 都这么做）：
-                // 原 fd 归系统那边的会话所有，Go 关掉它会让隧道当场断掉；而且扫描
-                // fd 到用之间若有人 stop，fd 号会被回收，dup 之后要再确认还是 utun。
-                let dupFD = dup(fd)
-                tsx_trace(self.tracePath, "dup -> \(dupFD)")
-                // 不在 dup 出来这份上再调 ioctl 复核：真机上这一步把进程卡死
-                // （trace 停在 dup -> N 之后再无下文）。dup 是原子的，拿到即用，
-                // 窗口极小；真失效的话核心读写会直接报错。
-                guard dupFD >= 0 else {
-                    completionHandler(self.problem("适配器 fd 复制失败"))
-                    return
-                }
-                let up = dupFD
+                // 直接用系统那个 fd，不 dup：WireGuard 的 tunnelFileDescriptor() 也是
+                // 找到就用原来的。之前 dup 出来的那份 Go 能打开、能起隧道，但读不到
+                // 任何包（数据面 read=0）—— dup 出来的 fd 在 utun 上没有数据可读。
+                // Go 侧 Close 只关自己那份的问题由下面的 hold 处理（见 utun.go 的 keepFD）。
+                tsx_trace(self.tracePath, "using fd -> \(fd)")
+                let up = fd
                 self.setPhase("调用 StartTsubasaFD（fd=\(up)，等核心启动）")
                 tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(up) config=\(config.count) chars")
                 // 核心也往同一个 trace 文件里打点：能分清是「没进 Go」还是「卡在 Go 里」

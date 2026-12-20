@@ -147,7 +147,7 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 		for i := 0; i < 300; i++ {
 			time.Sleep(2 * time.Second)
 			r, w, re, we := dev.counters()
-			if r == 0 && w == 0 && re == "" && we == "" {
+			if r == 0 && w == 0 && re == "" && we == "" && i%2 == 0 {
 				continue
 			}
 			Trace(fmt.Sprintf("go: data read=%d wrote=%d readErr=%q writeErr=%q", r, w, re, we))

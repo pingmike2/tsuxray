@@ -136,9 +136,8 @@ func (d *utunDevice) WritePacket(pkt []byte) error {
 	}
 }
 
-// Close stops the reader and closes our own descriptor. The one handed in is a
-// dup of the system's (see the extension), so closing it is ours to do — the
-// adapter itself belongs to the system's session and stays up.
+// Close stops the reader. The descriptor is the system's own (not a dup), so
+// it is left open: closing it would tear the tunnel down.
 func (d *utunDevice) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -146,7 +145,9 @@ func (d *utunDevice) Close() error {
 		return nil
 	}
 	d.closed = true
-	return syscall.Close(d.fd)
+	// 不再关掉这个描述符：它是系统 session 的 fd（没 dup），关掉会让隧道当场断。
+	// 读循环会因 closed 标记退出，轮询里的 Read 自然停下。
+	return nil
 }
 
 // counters reports the data plane so far: packets read from the adapter into
