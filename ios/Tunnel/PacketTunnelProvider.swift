@@ -56,6 +56,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // 每次连接重新开始记，别混上一次的
             unlink(tracePath ?? "")
             tsx_trace(tracePath, "enter startTunnel")
+            // Go 侧的 trace 要立刻挂上：PrimeTsubasaKeys 在取 fd 之前就跑，
+            // 挂晚了它写的 go: PrimeKeys ok 那一行会丢。
+            if let path = tracePath { TsuxraySetTraceFile(path) }
         }
         // 兜底：拉起流程 30 秒还没个结果就报错结束，别让系统超时杀（那样什么痕迹都没有）
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) { [weak self] in
