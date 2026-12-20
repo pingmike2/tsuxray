@@ -124,8 +124,11 @@ final class TunnelManager: ObservableObject {
             if let started = connectStartedAt {
                 connectStartedAt = nil
                 if Date().timeIntervalSince(started) < 90 {
+                    // 核心日志和扩展轨迹都要显示：之前 coreLog 非空就把 trace 整个
+                    // 吃掉，数据面计数（go: data read=.. wrote=..）永远看不到。
                     if let log = Self.takeCoreLog() {
-                        problem = "核心日志：\(log)"
+                        let trace = Self.takeTrace() ?? ""
+                        problem = "轨迹：\(trace)\n核心日志：\(log)"
                     } else if let trace = Self.takeTrace() {
                         problem = "扩展走到：\(trace)"
                     } else if let crash = Self.takeCrashReport() {
