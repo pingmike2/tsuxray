@@ -58,6 +58,25 @@ int tsx_utun_fd(void)
     return -1;
 }
 
+/* 某个 fd 是不是系统的适配器（utun 控制 socket）。
+ * 交给 Go 的是 dup 出来的一份，dup 前后都要确认它还真指着 utun。 */
+int tsx_is_utun_fd(int fd)
+{
+    if (fd < 0) return 0;
+    struct tsx_sockaddr_ctl addr;
+    socklen_t len = sizeof(addr);
+    memset(&addr, 0, sizeof(addr));
+    if (getpeername(fd, (struct sockaddr *)&addr, &len) != 0)
+        return 0;
+    if (addr.sc_family != TSX_AF_SYSTEM)
+        return 0;
+    struct tsx_ctl_info info;
+    memset(&info, 0, sizeof(info));
+    if (ioctl(fd, TSX_CTLIOCGINFO, &info) != 0)
+        return 0;
+    return addr.sc_id == info.ctl_id;
+}
+
 /* 这个扩展进程还能再拿多少内存（字节）。iOS 13+；到 0 附近就会被系统杀。 */
 unsigned long long tsx_available_memory(void)
 {

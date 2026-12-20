@@ -171,8 +171,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
                     return
                 }
-                self.setPhase("调用 StartTsubasaFD（fd=\(fd)，等核心启动）")
-                tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(fd) config=\(config.count) chars")
+                // 交给 Go 的必须是 dup 出来的一份（WireGuard / mobile_nebula 都这么做）：
+                // 原 fd 归系统那边的会话所有，Go 关掉它会让隧道当场断掉；而且扫描
+                // fd 到用之间若有人 stop，fd 号会被回收，dup 之后要再确认还是 utun。
+                let dupFD = dup(fd)
+                guard dupFD >= 0, tsx_is_utun_fd(dupFD) != 0 else {
+                    if dupFD >= 0 { close(dupFD) }
+                    completionHandler(self.problem("适配器 fd 已失效（连接被停止？）"))
+                    return
+                }
+                let up = dupFD
+                self.setPhase("调用 StartTsubasaFD（fd=\(up)，等核心启动）")
+                tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(up) config=\(config.count) chars")
                 // 核心的日志也落盘：进程被杀时内存里那份就没了
                 if let dir = FileManager.default.containerURL(
                     forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
@@ -182,7 +192,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     }
                 }
                 var startError: NSError?
-                let settings = TsuxrayStartTsubasaFD(config, state, Int(fd), &startError)
+                let settings = TsuxrayStartTsubasaFD(config, state, Int(up), &startError)
                 tsx_trace(self.tracePath, "after TsuxrayStartTsubasaFD -> \(settings.count) chars, err=\(startError?.localizedDescription ?? "nil")")
                 if let startError {
                     completionHandler(self.problem(startError.localizedDescription))

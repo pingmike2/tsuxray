@@ -117,6 +117,9 @@ func (d *utunDevice) WritePacket(pkt []byte) error {
 	}
 }
 
+// Close stops the reader and closes our own descriptor. The one handed in is a
+// dup of the system's (see the extension), so closing it is ours to do — the
+// adapter itself belongs to the system's session and stays up.
 func (d *utunDevice) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -124,7 +127,7 @@ func (d *utunDevice) Close() error {
 		return nil
 	}
 	d.closed = true
-	return nil
+	return syscall.Close(d.fd)
 }
 
 // flowAdapter presents the utun device as yamabiko's PacketFlow (which has no
