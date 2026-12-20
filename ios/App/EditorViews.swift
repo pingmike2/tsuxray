@@ -44,6 +44,11 @@ struct NodeEditorView: View {
                         SecureField("密码", text: $node.password)
                         Toggle("FEC 前向纠错", isOn: $node.fec)
                         Toggle("混淆 obfs", isOn: $node.obfs)
+                            .disabled(!node.look.isEmpty)
+                        if !node.look.isEmpty {
+                            Text("开着 look 伪装时混淆不生效（两者不共用）")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
                         Toggle("Streams (TCP 绕 FEC)", isOn: $node.streams)
                         Toggle("Copa 拥塞控制", isOn: $node.cc)
                         Picker("传输", selection: $node.transport) {

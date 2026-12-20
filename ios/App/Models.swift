@@ -25,7 +25,9 @@ struct Node: Codable, Identifiable, Hashable {
     var params: [String: String] = [:] // 未知参数原样保留
     // tsubasa 参数，每节点独立
     var fec: Bool = true
-    var obfs: Bool = true
+    // 默认关：链接没写 obfs= 就是没开。rc.3/300.04 的链接（带 look）都没有这个参数，
+    // 之前默认成"开"，服务端开的是 look，收到带混淆的握手就不认——连不上。
+    var obfs: Bool = false
     var cc: Bool = false
     var streams: Bool = true
     var transport: String = "auto"     // auto / udp / tcp
@@ -590,7 +592,7 @@ enum LinkCodec {
             node.port = port
             node.password = password
             node.fec = flag(q["fec"], default: true)
-            node.obfs = flag(q["obfs"], default: true)
+            node.obfs = flag(q["obfs"], default: false)
             node.cc = flag(q["cc"], default: false)
             node.streams = flag(q["streams"], default: true)
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）

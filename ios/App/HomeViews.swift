@@ -300,6 +300,12 @@ struct NodesView: View {
                 }
             }
             .navigationTitle("节点")
+            .task {
+                // 进页面时还没测过就自动测一次，省得手动找按钮
+                if tunnel.nodeLatency.isEmpty, !state.nodes.isEmpty, !tunnel.probing {
+                    await tunnel.probeNodes(state.nodes)
+                }
+            }
             .alert(item: $switchedWhileConnected) { node in
                 Alert(
                     title: Text("已切换到 \(node.title)"),
@@ -319,12 +325,21 @@ struct NodesView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("导入") { showImport = true }
                 }
+                // 测速是常用操作，做成导航栏上的常驻按钮，不藏在菜单里
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        Task { await tunnel.probeNodes(state.nodes) }
+                    } label: {
+                        if tunnel.probing {
+                            ProgressView()
+                        } else {
+                            Text("测速")
+                        }
+                    }
+                    .disabled(tunnel.probing || state.nodes.isEmpty)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Button(tunnel.probing ? "测速中…" : "测试所有节点延迟") {
-                            Task { await tunnel.probeNodes(state.nodes) }
-                        }
-                        .disabled(tunnel.probing || state.nodes.isEmpty)
                         Button("清除延迟结果") { tunnel.clearLatency() }
                         Button("手动添加") { editing = Node() }
                         ForEach(["tsubasa", "vless", "vmess", "trojan", "ss", "socks"], id: \.self) { type in

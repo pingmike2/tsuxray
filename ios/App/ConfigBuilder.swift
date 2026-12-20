@@ -63,11 +63,10 @@ enum ConfigBuilder {
     static func yamabikoConfig(node: Node, nodes: [Node], groups: [NodeGroup],
                                settings: Settings, rules: [ManualRule]) -> String {
         let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
-        if !plan.resolved.isEmpty {
-            return yamabikoNodesConfig(node: node, nodes: nodes, settings: settings,
-                                       rules: rules, plan: plan.resolved)
-        }
-        return yamabikoSingleConfig(node: node, settings: settings, rules: rules)
+        // 始终走 nodes 写法：老的 exits 写法表达不了 look / via，rc.3 / 300.04 的节点
+        // 走它会连不上（没有 look，服务端不认）。只有当前节点、没分组时 nodes 里就它一个。
+        return yamabikoNodesConfig(node: node, nodes: nodes, settings: settings,
+                                   rules: rules, plan: plan.resolved)
     }
 
     /// 适配器地址。隧道内 IPv6（300.04 起）给适配器配一个 IPv6 地址，
@@ -169,44 +168,6 @@ enum ConfigBuilder {
             let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
             out += "rules = [\(lines)]\n"
         }
-        return out
-    }
-
-    /// 单节点配置（没有分组时走这条老路径）。
-    static func yamabikoSingleConfig(node: Node, settings: Settings, rules: [ManualRule]) -> String {
-        var out = "exits = [\"exit=\(tomlEscape(node.endpoint))\"]\n"
-        out += "password = \"\(tomlEscape(node.password))\"\n"
-        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
-        out += hopAndRateLines(node)
-        out += "tun-mtu = 1380\n"
-        // 适配器模式下核心只认 udp / tcp（auto 是桌面自有适配器的档）
-        out += "transport = \"\(node.transport == "tcp" ? "tcp" : "udp")\"\n"
-        out += "paths = \(max(1, min(16, node.paths)))\n"
-        out += "tcp-insecure = true\n"
-        let sni = sniServerName(node.server)
-        if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
-
-        out += "\n[fec]\nenabled = \(node.fec)\ntarget = \(settings.fecTarget)\n"
-        out += "\n[obfs]\nenabled = \(node.obfs)\n"
-        if node.obfs { out += "prefix = \"tls\"\n" }
-        out += "\n[cc]\nenabled = \(node.cc)\ncompete = false\n"
-        out += "\n[streams]\ntcp = \(node.streams)\n"
-
-        out += "\n[route]\n"
-        out += "ipv6 = \"\(ipv6Route(settings))\"\n"
-        out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
-        // yamabiko 只认 domain/suffix/keyword/cidr，适配器模式下 cidr 只能 direct；
-        // 规则指向分组（group:名字）但这次没走多节点路径时（组没建/没选节点）按 proxy 走，
-        // 不然核心会因为不认识的第三栏拒绝整份配置。
-        let goLines = rules.compactMap { rule -> String? in
-            if rule.groupName != nil { return rule.yamabikoLine(lane: "proxy") }
-            return rule.yamabikoLine(lane: nil)
-        }
-        if !goLines.isEmpty {
-            let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
-            out += "rules = [\(lines)]\n"
-        }
-        // 全局直连（ruleMode == 2）在 App 侧就不连 VPN，不走到这里。
         return out
     }
 
