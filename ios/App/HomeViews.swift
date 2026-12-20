@@ -79,6 +79,14 @@ struct HomeView: View {
                                 .font(.system(.footnote, design: .monospaced))
                         }
                     }
+                    if tunnel.connected && (tunnel.speedDown > 0 || tunnel.speedUp > 0) {
+                        HStack {
+                            Text("速率")
+                            Spacer()
+                            Text("↑ \(rate(tunnel.speedUp))/s  ↓ \(rate(tunnel.speedDown))/s")
+                                .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
                     if tunnel.connected && tunnel.rttMs > 0 {
                         HStack {
                             Text("延迟")
@@ -162,6 +170,8 @@ struct HomeView: View {
         let settings = state.settings
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
     }
+
+    private func rate(_ value: Int64) -> String { bytes(value) }
 
     private func bytes(_ value: Int64) -> String {
         let units = ["B", "KB", "MB", "GB"]

@@ -23,11 +23,16 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var laneConnections: [String: Int] = [:]
     @Published private(set) var laneTags: [String: String] = [:]   // 分组名 → lane 名（g1…）
     @Published private(set) var nodeLatency: [UUID: Int64] = [:]   // 节点 id → 毫秒（0 = 不通）
+    @Published private(set) var speedUp: Int64 = 0                 // 字节/秒，按两次采样的差算
+    @Published private(set) var speedDown: Int64 = 0
     @Published private(set) var probing = false
     /// 普通节点没有 /status，就经隧道打一次 204 看看延迟
     @Published private(set) var tunnelDelayMs: Int?
 
     private var manager: NETunnelProviderManager?
+    private var sampleAt: Date?
+    private var sampleUp: Int64 = 0
+    private var sampleDown: Int64 = 0
     private var observer: NSObjectProtocol?
     private var poll: Task<Void, Never>?
 
@@ -50,9 +55,20 @@ final class TunnelManager: ObservableObject {
             let all = try await NETunnelProviderManager.loadAllFromPreferences()
             manager = all.first
             if let manager { follow(manager) }
+            adoptMode()
         } catch {
             problem = error.localizedDescription
         }
+    }
+
+    /// 隧道开着、但 App 是重新启动的时候（装新包、被杀）activeMode 还是空的，
+    /// 那样 refresh() 就不会去要 /status，延迟流量永远显示不出来。从 VPN 配置里读回来。
+    private func adoptMode() {
+        guard let proto = manager?.protocolConfiguration as? NETunnelProviderProtocol,
+              let conf = proto.providerConfiguration,
+              let mode = conf[Shared.modeKey] as? String
+        else { return }
+        if activeMode != mode { activeMode = mode }
     }
 
     private func follow(_ manager: NETunnelProviderManager) {
@@ -68,6 +84,7 @@ final class TunnelManager: ObservableObject {
 
     private func statusChanged() {
         guard let manager else { return }
+        adoptMode()
         status = manager.connection.status
         poll?.cancel()
         poll = nil
@@ -82,6 +99,9 @@ final class TunnelManager: ObservableObject {
         case .disconnected, .invalid:
             bytesUp = 0
             bytesDown = 0
+            speedUp = 0
+            speedDown = 0
+            sampleAt = nil
             rttMs = 0
             minRttMs = 0
             btlbwMbps = 0
@@ -195,16 +215,28 @@ final class TunnelManager: ObservableObject {
 
     // MARK: 问隧道
 
+    /// 问扩展。扩展万一不回（被系统挂起），4 秒后放弃，不能把整条轮询卡死。
     private func send(_ request: TunnelRequest) async -> Data? {
         guard let session = manager?.connection as? NETunnelProviderSession,
               let data = try? JSONEncoder().encode(request)
         else { return nil }
         return await withCheckedContinuation { continuation in
-            do {
-                try session.sendProviderMessage(data) { continuation.resume(returning: $0) }
-            } catch {
-                continuation.resume(returning: nil)
+            let lock = NSLock()
+            var done = false
+            func finish(_ value: Data?) {
+                lock.lock()
+                if done { lock.unlock(); return }
+                done = true
+                lock.unlock()
+                continuation.resume(returning: value)
             }
+            do {
+                try session.sendProviderMessage(data) { finish($0) }
+            } catch {
+                finish(nil)
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) { finish(nil) }
         }
     }
 
@@ -215,6 +247,7 @@ final class TunnelManager: ObservableObject {
     }
 
     func refresh() async {
+        if activeMode.isEmpty { adoptMode() }
         if activeMode == "tsubasa",
            let answer = await control("GET", "/status"), answer.status == 200 {
             take(status: answer.body)
@@ -236,6 +269,17 @@ final class TunnelManager: ObservableObject {
         let stats = json["stats"] as? [String: Any] ?? [:]
         bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
         bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
+        let now = Date()
+        if let sampleAt {
+            let seconds = now.timeIntervalSince(sampleAt)
+            if seconds > 0.5 {
+                speedUp = max(0, Int64(Double(bytesUp - sampleUp) / seconds))
+                speedDown = max(0, Int64(Double(bytesDown - sampleDown) / seconds))
+            }
+        }
+        sampleAt = now
+        sampleUp = bytesUp
+        sampleDown = bytesDown
         rttMs = (stats["rtt_ms"] as? NSNumber)?.doubleValue ?? 0
         minRttMs = (stats["min_rtt_ms"] as? NSNumber)?.doubleValue ?? 0
         btlbwMbps = (stats["btlbw_mbps"] as? NSNumber)?.doubleValue ?? 0
