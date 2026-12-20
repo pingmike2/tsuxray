@@ -3,6 +3,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <os/proc.h>
 
 #include "tunfd.h"
 
@@ -47,4 +48,10 @@ int tsx_utun_fd(void)
             return fd;
     }
     return -1;
+}
+
+/* 这个扩展进程还能再拿多少内存（字节）。iOS 13+；到 0 附近就会被系统杀。 */
+unsigned long long tsx_available_memory(void)
+{
+    return (unsigned long long)os_proc_available_memory();
 }

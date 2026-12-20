@@ -159,6 +159,11 @@ enum ConfigBuilder {
         out += "\n[route]\n"
         out += "ipv6 = \"\(ipv6Route(settings))\"\n"
         out += "china-direct = \(settings.ruleMode == 1 ? "false" : "true")\n"
+        // 直连网段交给核心自己在用户态处理（split=client）：
+        // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
+        // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
+        // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
+        out += "split = \"client\"\n"
         let goLines = rules.compactMap { rule -> String? in
             if rule.groupName != nil {
                 // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。

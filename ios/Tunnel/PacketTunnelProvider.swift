@@ -451,7 +451,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         MirrorStore.write(Mirror(
             mode: mode, time: Date(), running: false, coreError: "",
-            statusBody: "", logs: "阶段「\(phase)」已 \(seconds) 秒\n\(coreLog)",
+            statusBody: "",
+            logs: "阶段「\(phase)」已 \(seconds) 秒 可用内存 \(tsx_available_memory() / 1048576)MB\n\(coreLog)",
             messages: 0, reads: 0, writes: 0, reply: nil))
     }
 
@@ -473,6 +474,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func problem(_ text: String) -> NSError {
+        // 先停心跳：不然 1 秒后心跳会把这里的错误文本盖掉，App 只看到「阶段…」
+        heartbeat?.cancel()
+        heartbeat = nil
         log.error("\(text, privacy: .public)")
         note(text)
         // 失败原因写进快照：App 在连接掉回 disconnected 后读它来显示红字
