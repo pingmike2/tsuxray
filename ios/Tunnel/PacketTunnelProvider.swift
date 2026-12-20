@@ -183,6 +183,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 let up = dupFD
                 self.setPhase("调用 StartTsubasaFD（fd=\(up)，等核心启动）")
                 tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(up) config=\(config.count) chars")
+                // 核心也往同一个 trace 文件里打点：能分清是「没进 Go」还是「卡在 Go 里」
+                if let path = self.tracePath { TsuxraySetTraceFile(path) }
                 // 核心的日志也落盘：进程被杀时内存里那份就没了
                 if let dir = FileManager.default.containerURL(
                     forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {

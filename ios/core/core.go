@@ -80,10 +80,13 @@ func StartTsubasa(config, stateDir string, flow PacketFlow) (out string, err err
 // directly: Go reads and writes the utun socket itself instead of the
 // extension passing every packet across the binding. See utunfd_ios.go.
 func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
+	Trace("go: entered StartTsubasaFD")
 	dev, err := newUtunDevice(fd)
 	if err != nil {
+		Trace("go: newUtunDevice failed: " + err.Error())
 		return "", err
 	}
+	Trace("go: device ready, calling StartTunnel")
 	defer func() {
 		if r := recover(); r != nil {
 			out = ""
@@ -114,7 +117,13 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 		_ = dev.Close()
 		<-stop
 	}()
-	return yam.StartTunnel(config, stateDir, flowAdapter{dev})
+	settings, startErr := yam.StartTunnel(config, stateDir, flowAdapter{dev})
+	if startErr != nil {
+		Trace("go: StartTunnel returned error: " + startErr.Error())
+	} else {
+		Trace("go: StartTunnel came up")
+	}
+	return settings, startErr
 }
 
 // InputTsubasaPacket gives the core one packet read from the adapter.
