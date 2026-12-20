@@ -93,6 +93,10 @@ func StartTsubasa(config, stateDir string, flow PacketFlow) (out string, err err
 	return yam.StartTunnel(config, stateDir, flow)
 }
 
+// 当前活着的适配器设备：StartTsubasaFD 返回（隧道起来）后读包循环还要继续跑，
+// 所以要在这里留个引用，等 StopTsubasa 时再真正关掉它。
+var activeDev *utunDevice
+
 // StartTsubasaFD runs the tsubasa tunnel over the system's adapter descriptor
 // directly: Go reads and writes the utun socket itself instead of the
 // extension passing every packet across the binding. See utunfd_ios.go.
@@ -136,10 +140,17 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 			yam.InputPacket(pkt)
 		}
 	}()
+	// 注意：不能在这里 defer 关 dev。yam.StartTunnel 在隧道起来后立刻返回，
+	// StartTsubasaFD 随之返回，defer 一执行 dev.Close() 就把 closed 置真，
+	// 读包 goroutine 当场退出 —— 隧道起来了却一个包都进不来（read=0）。
+	// 读循环要活到 StopTsubasa 为止，由它来收尾。
 	defer func() {
-		_ = dev.Close()
-		<-stop
+		if err != nil {
+			_ = dev.Close()
+			<-stop
+		}
 	}()
+	activeDev = dev
 	// 启动期间每 300ms 记一条内存（Sys/HeapAlloc）与 goroutine 数，
 	// 死了也能从 trace 里看出是在内存涨到哪一步时没的。
 	// 数据面计数：每 2 秒一行，能分清「一个包没从适配器读到」和「读到了但写不回去」。
@@ -184,7 +195,12 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 func InputTsubasaPacket(packet []byte) { yam.InputPacket(packet) }
 
 // StopTsubasa ends the tunnel.
-func StopTsubasa() { yam.StopTunnel() }
+func StopTsubasa() {
+	yam.StopTunnel()
+	if d := activeDev; d != nil {
+		_ = d.Close()
+	}
+}
 
 // TsubasaRunning reports whether the tunnel is up.
 func TsubasaRunning() bool { return yam.TunnelRunning() }
