@@ -76,6 +76,23 @@ func StartTsubasa(config, stateDir string, flow PacketFlow) (out string, err err
 	return yam.StartTunnel(config, stateDir, flow)
 }
 
+// StartTsubasaFD runs the tsubasa tunnel over the system's adapter descriptor
+// directly: Go reads and writes the utun socket itself instead of the
+// extension passing every packet across the binding. See utunfd_ios.go.
+func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
+	dev, err := newUtunDevice(fd)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			out = ""
+			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
+		}
+	}()
+	return yam.StartTunnel(config, stateDir, flowAdapter{dev})
+}
+
 // InputTsubasaPacket gives the core one packet read from the adapter.
 func InputTsubasaPacket(packet []byte) { yam.InputPacket(packet) }
 

@@ -4,18 +4,17 @@ import TsuxrayCore
 import HevSocks5Tunnel
 import os
 
-/// 系统的 VPN 服务。适配器归系统所有：这个类告诉它适配器该有什么地址、
-/// 路由与 DNS，把系统读到的每个包交给 Go 核心，再把核心给出的包写回去。
+/// 系统的 VPN 服务。适配器归系统所有。
 ///
 /// 两种节点两条路：
-/// - tsubasa：yamabiko 的适配器模式，包直接喂给核心（TsuxrayStartTsubasa /
-///   TsuxrayInputTsubasaPacket）。
+/// - tsubasa：**fd 直喂**——把适配器的 utun fd 交给 Go 核心，核心自己读写
+///   （TsuxrayStartTsubasaFD）。和安卓版 Mobile.startTun(config, fd) 同一条路，
+///   不再让每个包跨 gomobile 来回一趟。
 /// - 普通节点：Xray-core 在本进程里跑一个只监听回环的 SOCKS 入站，适配器的包
 ///   交给 hev-socks5-tunnel（lwIP，C）变成 SOCKS 连接。两者共用一个 Go 运行时
 ///   （只有一个 framework）。
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let log = Logger(subsystem: "cc.bgb.tsuxray", category: "tunnel")
-    private let adapter = Adapter()
     private var watch: DispatchSourceTimer?
     private var reading = false
     private var mode = "tsubasa"
@@ -98,10 +97,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     override func wake() {
-        note("系统唤醒，重新挂读包")
-        if mode == "tsubasa", reading, !stopping {
-            read()
-        }
+        note("系统唤醒")
+        // fd 直喂之后读包在 Go 里，不用重新挂回调
     }
 
     /// App 的问题：日志，以及 tsubasa 控制面（不出端口，进程内问）。
@@ -147,39 +144,99 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 log.error("the keys from the application were not taken: \(error?.localizedDescription ?? "?", privacy: .public)")
             }
         }
-        let adapter = self.adapter
-        adapter.flow = packetFlow
         let state = stateDirectory()
 
-        setPhase("准备调用核心")
+        // 和安卓版同样的顺序（establishTun → Mobile.startTun(config, fd)）：
+        // 先把系统适配器建起来拿到 utun fd，再把 fd 交给核心由 Go 自己读写。
+        // 走 gomobile 的回调适配器（PacketFlow）每包都要跨语言来回一次，这条路
+        // 官方从没在真机上跑过；fd 直喂在安卓上已经跑了不知道多少次。
+        setPhase("先建适配器")
         DispatchQueue.global(qos: .userInitiated).async {
-            var error: NSError?
-            self.setPhase("调用 StartTsubasa（等核心启动）")
-            let settings = TsuxrayStartTsubasa(config, state, adapter, &error)
-            if let error {
-                completionHandler(self.problem(error.localizedDescription))
-                return
-            }
-            guard let wanted = Wanted(json: settings) else {
-                TsuxrayStopTsubasa()
-                completionHandler(self.problem("核心没有给出适配器该有的东西"))
-                return
-            }
-            self.setPhase("核心已启动，配置适配器（\(settings.count) 字节）")
-            self.apply(wanted, outside: wanted.outside) { error in
+            self.applyFromConfig(config) { error in
                 if let error {
-                    TsuxrayStopTsubasa()
-                    completionHandler(error)
+                    completionHandler(self.problem("适配器建立失败: \(error.localizedDescription)"))
                     return
                 }
+                let fd = tsx_utun_fd()
+                if fd < 0 {
+                    completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
+                    return
+                }
+                self.setPhase("调用 StartTsubasaFD（fd=\(fd)，等核心启动）")
+                var startError: NSError?
+                let settings = TsuxrayStartTsubasaFD(config, state, Int32(fd), &startError)
+                if let startError {
+                    completionHandler(self.problem(startError.localizedDescription))
+                    return
+                }
+                guard let wanted = Wanted(json: settings) else {
+                    TsuxrayStopTsubasa()
+                    completionHandler(self.problem("核心没有给出适配器该有的东西"))
+                    return
+                }
+                self.note("核心已启动（适配器 \(wanted.address)/\(wanted.prefix) mtu \(wanted.mtu) 排除 \(wanted.outside.count) 条）")
                 self.heartbeat?.cancel()
                 self.heartbeat = nil
                 self.reading = true
-                self.read()
                 self.watchCore()
                 completionHandler(nil)
             }
         }
+    }
+
+    /// 按配置把适配器整个建好（地址、MTU、DNS、排除的服务器），只建一次。
+    ///
+    /// 核心的 RunTunnel 一旦启动就会开始收发，所以适配器必须在它启动之前
+    /// 已经在位——这和安卓版 establishTun → Mobile.startTun(config, fd) 一样。
+    /// 之后再改一次隧道设置会让系统换一个 utun（fd 变掉），所以只建这一次。
+    private func applyFromConfig(_ config: String, done: @escaping (Error?) -> Void) {
+        let addr = tunAddress(in: config) ?? "10.9.0.2"
+        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: addr)
+        let v4 = NEIPv4Settings(addresses: [addr], subnetMasks: ["255.255.255.0"])
+        v4.includedRoutes = [NEIPv4Route.default()]
+        // 服务器自己不能进隧道，否则节点连不上（核心会把服务器列在 outside 里）
+        v4.excludedRoutes = serverRoutes(in: config).compactMap(route)
+        settings.ipv4Settings = v4
+        let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
+        dns.matchDomains = [""]
+        settings.dnsSettings = dns
+        settings.mtu = NSNumber(value: 1380)
+        setTunnelNetworkSettings(settings) { error in done(error) }
+    }
+
+    /// 配置里 nodes 那一行各个节点的服务器 IP（逗号分隔的 tsubasa://...@host:port）。
+    private func serverRoutes(in config: String) -> [String] {
+        var out: [String] = []
+        for line in config.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("nodes") else { continue }
+            for piece in text.split(separator: "@") {
+                let host = piece.prefix { $0 != ":" && $0 != "?" && $0 != "#" && $0 != "\"" && $0 != "]" }
+                let ip = String(host)
+                if ip.isEmpty || ip.contains("://") { continue }
+                if ip.contains(".") || ip.contains(":") {
+                    // IPv6 字面量这里不放进排除表（结构不支持），只留 IPv4
+                    if !ip.contains(":") { out.append(ip + "/32") }
+                } else {
+                    out.append(ip + "/32")
+                }
+            }
+        }
+        return out
+    }
+
+    /// 配置里的 tun-addr（形如 "10.9.0.2/24"），只要地址那一段。
+    private func tunAddress(in config: String) -> String? {
+        for line in config.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("tun-addr") else { continue }
+            guard let start = text.firstIndex(of: "\"") else { continue }
+            let rest = text[text.index(after: start)...]
+            guard let end = rest.firstIndex(of: "\"") else { continue }
+            let value = String(rest[rest.startIndex..<end])
+            return value.split(separator: "/").first.map(String.init)
+        }
+        return nil
     }
 
     // MARK: - Xray
@@ -277,43 +334,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - 适配器
 
-    private func apply(_ wanted: Wanted, outside: [String], done: @escaping (Error?) -> Void) {
-        let servers = wanted.outside.filter { $0.hasSuffix("/32") }
-        let remote = servers.first.map { String($0.dropLast(3)) } ?? "127.0.0.1"
-        let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: remote)
-
-        let v4 = NEIPv4Settings(addresses: [wanted.address], subnetMasks: [mask(wanted.prefix)])
-        v4.includedRoutes = [NEIPv4Route.default()]
-        v4.excludedRoutes = outside.compactMap(route)
-        settings.ipv4Settings = v4
-
-        if wanted.ipv6 {
-            // 两种情况：核心把 IPv6 拒掉逼回 IPv4（随便给个地址即可）；
-            // 或核心真承载 IPv6（route.ipv6 = tunnel，300.04 起）——那必须用核心指定的地址，
-            // 否则核心给出的包源地址和适配器地址对不上，回包被系统丢掉。
-            let address6 = wanted.address6.flatMap { $0.isEmpty ? nil : $0 } ?? "fd79:616d:6162::2"
-            let prefix6 = wanted.prefix6 ?? 64
-            let v6 = NEIPv6Settings(addresses: [address6], networkPrefixLengths: [NSNumber(value: prefix6)])
-            v6.includedRoutes = [NEIPv6Route.default()]
-            settings.ipv6Settings = v6
-        }
-        if !wanted.dns.isEmpty {
-            let dns = NEDNSSettings(servers: wanted.dns)
-            dns.matchDomains = [""]
-            settings.dnsSettings = dns
-        }
-        settings.mtu = NSNumber(value: wanted.mtu)
-
-        setTunnelNetworkSettings(settings) { error in
-            if let error, outside.count > servers.count {
-                self.log.error("the system did not take \(outside.count, privacy: .public) networks to keep outside: trying with the servers alone")
-                self.apply(wanted, outside: servers, done: done)
-                return
-            }
-            done(error)
-        }
-    }
-
     private func escaped(_ text: String) -> String {
         var allowed = CharacterSet.urlQueryAllowed
         allowed.remove(charactersIn: "&=+#?")
@@ -334,20 +354,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     // MARK: - 包
-
-    /// 适配器一直读：每个包交给 tsubasa 核心。和官方 yamabiko 的 iOS 实现一样，
-    /// 不加代数/补挂：多条挂着的 readPackets 会让包被无效的回调吞掉（连接建不起来）。
-    private func read() {
-        guard reading else { return }
-        packetFlow.readPackets { [weak self] packets, _ in
-            guard let self, self.reading else { return }
-            self.countLock.lock(); self.readCount += packets.count; self.countLock.unlock()
-            for packet in packets {
-                TsuxrayInputTsubasaPacket(packet)
-            }
-            self.read()
-        }
-    }
 
     /// 把扩展此刻的情况写进 App Group，App 的消息送不到时读它
     private func mirror() {
@@ -375,7 +381,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             mode: mode, time: Date(), running: running, coreError: coreError,
             statusBody: statusBody,
             logs: note(nil, read: true),
-            messages: counts.0, reads: counts.1, writes: adapter.writtenCount, reply: reply))
+            messages: counts.0, reads: counts.1, writes: 0, reply: reply))
     }
 
     /// App 写进 App Group 的指令：换当前节点 / 换某个分组用的节点。
@@ -510,28 +516,5 @@ private struct Wanted: Decodable {
               let wanted = try? JSONDecoder().decode(Wanted.self, from: data)
         else { return nil }
         self = wanted
-    }
-}
-
-/// 适配器，核心往这里写包。
-/// 一次 writePackets 一个包很慢（每个包一次系统调用 + 一次分配），
-/// 所以攒一批（24 个包或 48KB，最多等 2ms）一起交给系统。
-private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
-    weak var flow: NEPacketTunnelFlow?
-
-    private let lock = NSLock()
-    private var written = 0
-    var writtenCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return written
-    }
-
-    // 和官方 yamabiko 的 iOS 实现一样：一个包直接写回适配器。
-    // 之前攒 24 个/48KB 再写、外加 2ms 定时器——攒着的包（DNS 应答尤其）会被压住。
-    func writePacket(_ packet: Data?) {
-        guard let packet, !packet.isEmpty, let flow else { return }
-        lock.lock(); written += 1; lock.unlock()
-        let family = (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET
-        flow.writePackets([packet], withProtocols: [NSNumber(value: family)])
     }
 }
