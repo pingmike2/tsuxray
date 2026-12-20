@@ -22,11 +22,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var stopping = false
     private var diagnostics: [String] = []
     private let diagnosticsLock = NSLock()
-    // 读包循环：用代数（generation）认旧的 readPackets 回调，醒来或丢包时重新挂上
-    private let readLock = NSLock()
-    private var readGeneration = 0
-    private var readArmed = false
-    private var lastRead = Date()
     // 给 App 看的计数（Mirror）
     private let countLock = NSLock()
     private var messageCount = 0
@@ -134,9 +129,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 log.error("the keys from the application were not taken: \(error?.localizedDescription ?? "?", privacy: .public)")
             }
         }
+        let adapter = self.adapter
         adapter.flow = packetFlow
         let state = stateDirectory()
-        let adapter = self.adapter
 
         DispatchQueue.global(qos: .userInitiated).async {
             var error: NSError?
@@ -315,45 +310,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - 包
 
-    /// 适配器一直读：每个包交给 tsubasa 核心。
-    /// 每次挂读都拿一个新代数，旧的 readPackets 回调（休眠前挂的）回来时认不上就丢掉，
-    /// 不会两个循环同时跑。
+    /// 适配器一直读：每个包交给 tsubasa 核心。和官方 yamabiko 的 iOS 实现一样，
+    /// 不加代数/补挂：多条挂着的 readPackets 会让包被无效的回调吞掉（连接建不起来）。
     private func read() {
-        readLock.lock()
-        readGeneration += 1
-        let generation = readGeneration
-        readArmed = true
-        lastRead = Date()
-        readLock.unlock()
-
+        guard reading else { return }
         packetFlow.readPackets { [weak self] packets, _ in
-            guard let self else { return }
-            self.readLock.lock()
-            if generation != self.readGeneration {
-                self.readLock.unlock()
-                return
-            }
-            self.readArmed = false
-            self.lastRead = Date()
-            let live = self.reading
-            self.readLock.unlock()
-            guard live else { return }
+            guard let self, self.reading else { return }
             self.countLock.lock(); self.readCount += packets.count; self.countLock.unlock()
             for packet in packets {
                 TsuxrayInputTsubasaPacket(packet)
             }
             self.read()
-        }
-    }
-
-    /// 读包链断了（很久没拿到回调）就补挂一条
-    private func rearmReadIfStale() {
-        readLock.lock()
-        let stale = readArmed && Date().timeIntervalSince(lastRead) > 6
-        readLock.unlock()
-        if stale {
-            note("读包链超过 6 秒没动静，重新挂上")
-            read()
         }
     }
 
@@ -419,10 +386,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.mirror()
             guard self.reading, !self.stopping else { return }
             if self.mode == "tsubasa" {
-                if TsuxrayTsubasaRunning() {
-                    self.rearmReadIfStale()
-                    return
-                }
+                if TsuxrayTsubasaRunning() { return }
                 let why = TsuxrayTsubasaLastError()
                 self.reading = false
                 self.cancelTunnelWithError(self.problem(why.isEmpty ? "隧道已结束" : why))
@@ -492,52 +456,18 @@ private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
     weak var flow: NEPacketTunnelFlow?
 
     private let lock = NSLock()
-    private var pending: [Data] = []
-    private var protocols: [NSNumber] = []
-    private var pendingBytes = 0
-    private var timer: DispatchSourceTimer?
-    /// 一共交给系统几个包（给 App 看的计数）
     private var written = 0
     var writtenCount: Int {
         lock.lock(); defer { lock.unlock() }
         return written
     }
 
-    override init() {
-        super.init()
-        let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
-        source.schedule(deadline: .now() + .milliseconds(2), repeating: .milliseconds(2))
-        source.setEventHandler { [weak self] in self?.flush() }
-        source.resume()
-        timer = source
-    }
-
-    deinit {
-        timer?.cancel()
-    }
-
+    // 和官方 yamabiko 的 iOS 实现一样：一个包直接写回适配器。
+    // 之前攒 24 个/48KB 再写、外加 2ms 定时器——攒着的包（DNS 应答尤其）会被压住。
     func writePacket(_ packet: Data?) {
-        guard let packet, !packet.isEmpty else { return }
-        lock.lock()
-        written += 1
-        pending.append(packet)
-        protocols.append(NSNumber(value: (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET))
-        pendingBytes += packet.count
-        let full = pending.count >= 24 || pendingBytes >= 48 * 1024
-        lock.unlock()
-        if full { flush() }
-    }
-
-    /// 定时器每 2ms 调一次，避免孤零零的包（比如 DNS 应答）被压着。
-    private func flush() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !pending.isEmpty, let flow else { return }
-        let packets = pending
-        let families = protocols
-        pending.removeAll(keepingCapacity: true)
-        protocols.removeAll(keepingCapacity: true)
-        pendingBytes = 0
-        flow.writePackets(packets, withProtocols: families)
+        guard let packet, !packet.isEmpty, let flow else { return }
+        lock.lock(); written += 1; lock.unlock()
+        let family = (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET
+        flow.writePackets([packet], withProtocols: [NSNumber(value: family)])
     }
 }
