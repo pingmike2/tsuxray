@@ -29,6 +29,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var phase = "启动"            // 当前走到哪一步（阶段心跳，见 setPhase）
     private var phaseAt = Date()
     private var heartbeat: DispatchSourceTimer?
+    private var coreLog = ""              // 启动阶段攒的核心日志（心跳里一并写进快照）
     private var lastCommandID = ""      // 已经处理过的指令，别重复执行
     private var reply: CommandReply?
 
@@ -441,9 +442,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private func beat() {
         let seconds = Int(Date().timeIntervalSince(phaseAt))
+        if mode == "tsubasa" {
+            let fresh = TsuxrayTsubasaLogs()
+            if !fresh.isEmpty {
+                coreLog += fresh
+                if coreLog.count > 3000 { coreLog = String(coreLog.suffix(3000)) }
+            }
+        }
         MirrorStore.write(Mirror(
             mode: mode, time: Date(), running: false, coreError: "",
-            statusBody: "", logs: "阶段「\(phase)」已 \(seconds) 秒",
+            statusBody: "", logs: "阶段「\(phase)」已 \(seconds) 秒\n\(coreLog)",
             messages: 0, reads: 0, writes: 0, reply: nil))
     }
 
