@@ -137,8 +137,8 @@ struct HomeView: View {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
                     if tunnel.connected && !tunnel.channel.isEmpty && tunnel.channel != "ok" {
-                        Text("读不到隧道状态：\(tunnel.channel)（模式 \(tunnel.activeMode.isEmpty ? "?" : tunnel.activeMode)）")
-                            .font(.caption).foregroundColor(.orange)
+                        Text(tunnel.channel)
+                            .font(.caption).foregroundColor(.secondary)
                     }
                     if !tunnel.warnings.isEmpty {
                         Text(tunnel.warnings.joined(separator: "\n"))
@@ -229,43 +229,37 @@ struct NodesView: View {
     var body: some View {
         NavigationView {
             List {
-                ForEach(state.nodes) { node in
-                    HStack(spacing: 6) {
-                        Button {
-                            select(node)
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: state.activeNode?.id == node.id
-                                      ? "largecircle.fill.circle" : "circle")
-                                    .foregroundColor(.accentColor)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(node.title).foregroundColor(.primary)
-                                    Text("\(node.typeLabel) · \(node.endpoint)")
-                                        .font(.caption).foregroundColor(.secondary)
-                                    if let ms = tunnel.nodeLatency[node.id] {
-                                        Text(ms > 0 ? "\(ms) ms" : "超时/不通")
-                                            .font(.caption)
-                                            .foregroundColor(ms > 0 ? .green : .secondary)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Button {
-                            editing = node
-                        } label: {
-                            Image(systemName: "pencil")
-                                .foregroundColor(.accentColor)
-                                .padding(.leading, 4)
-                                .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.borderless)
+                if state.nodes.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("还没有节点")
+                            .font(.headline)
+                        Text("左上角「导入」粘贴分享链接，或右上角 + 手动添加。")
+                            .font(.caption).foregroundColor(.secondary)
                     }
+                    .padding(.vertical, 8)
                 }
-                .onDelete { indexSet in
-                    for index in indexSet { state.remove(state.nodes[index]) }
+                ForEach(state.nodes) { node in
+                    NodeCard(node: node, isActive: state.activeNode?.id == node.id,
+                             latency: tunnel.nodeLatency[node.id])
+                        .contentShape(Rectangle())
+                        .onTapGesture { select(node) }
+                        .contextMenu {
+                            Button("编辑") { editing = node }
+                            Button("设为当前节点") { select(node) }
+                            if let index = state.nodes.firstIndex(where: { $0.id == node.id }) {
+                                Button("删除", role: .destructive) { state.remove(state.nodes[index]) }
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                if let index = state.nodes.firstIndex(where: { $0.id == node.id }) {
+                                    state.remove(state.nodes[index])
+                                }
+                            } label: { Label("删除", systemImage: "trash") }
+                            Button { editing = node } label: { Label("编辑", systemImage: "pencil") }
+                                .tint(.blue)
+                        }
+                        .padding(.vertical, 4)
                 }
             }
             .navigationTitle("节点")
@@ -290,10 +284,11 @@ struct NodesView: View {
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Button(tunnel.probing ? "测速中…" : "节点测速") {
+                        Button(tunnel.probing ? "测速中…" : "测试所有节点延迟") {
                             Task { await tunnel.probeNodes(state.nodes) }
                         }
                         .disabled(tunnel.probing || state.nodes.isEmpty)
+                        Button("清除延迟结果") { tunnel.clearLatency() }
                         Button("手动添加") { editing = Node() }
                         ForEach(["tsubasa", "vless", "vmess", "trojan", "ss", "socks"], id: \.self) { type in
                             Button(type.uppercased()) {
@@ -316,6 +311,75 @@ struct NodesView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+}
+
+/// 节点卡片：当前节点有高亮边框，右侧是延迟（按快慢着色）
+struct NodeCard: View {
+    let node: Node
+    let isActive: Bool
+    let latency: Int64?
+
+    private var latencyColor: Color {
+        guard let latency, latency > 0 else { return .secondary }
+        if latency < 150 { return .green }
+        if latency < 400 { return .orange }
+        return .red
+    }
+
+    private var latencyText: String? {
+        guard let latency else { return nil }
+        return latency > 0 ? "\(latency) ms" : "超时"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                .font(.title2)
+                .foregroundColor(isActive ? .accentColor : .secondary)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(node.title)
+                    .font(.headline)
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Text("\(node.typeLabel) · \(node.endpoint)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                if node.isTsubasa {
+                    Text("FEC \(node.fec ? "开" : "关") · 混淆 \(node.obfs ? "开" : "关") · \(node.transport == "tcp" ? "TCP" : "UDP")")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                if let latencyText {
+                    Text(latencyText)
+                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                        .foregroundColor(latencyColor)
+                    Text(isActive ? "当前" : "")
+                        .font(.caption2)
+                        .foregroundColor(.accentColor)
+                } else {
+                    Text(isActive ? "当前" : "未测速")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color(.secondarySystemGroupedBackground))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(isActive ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                )
+        )
     }
 }
 
