@@ -64,16 +64,26 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    /// 只认我们自己的 VPN 配置（providerBundleIdentifier 是 TsuXray 的隧道扩展）。
+    /// 设备上可能还装着别的代理 App，它们的 manager 也是 NETunnelProviderManager，
+    /// 按「正在连的那条」去挑会挑到别人的：不但状态/消息对不上，还会把我们的配置当
+    /// 「多余的」删掉，结果连我们自己的 IPA 还是走上一个 App 的出口。
+    private func ours(_ m: NETunnelProviderManager) -> Bool {
+        (m.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier
+            == Shared.tunnelBundleID
+    }
+
     func load() async {
         do {
             let all = try await NETunnelProviderManager.loadAllFromPreferences()
-            // 装新包、重复连接可能留下好几条 VPN 配置。挑正在连的那条（没有就挑 TsuXray 的），
-            // 其余删掉——否则拿到一条没用的旧配置，状态和扩展消息全对不上。
-            let live = all.first {
+            let mine = all.filter { ours($0) }
+            // 我们自己的配置装新包、重复连接可能留下好几条：挑正在连的那条，
+            // 否则挑任意一条，剩下的删掉。
+            let live = mine.first {
                 $0.connection.status != .disconnected && $0.connection.status != .invalid
             }
-            let chosen = live ?? all.first { $0.localizedDescription == "TsuXray" } ?? all.first
-            for extra in all where extra !== chosen {
+            let chosen = live ?? mine.first
+            for extra in mine where extra !== chosen {
                 try? await extra.removeFromPreferences()
             }
             manager = chosen
@@ -259,7 +269,12 @@ final class TunnelManager: ObservableObject {
         do {
             var loaded = self.manager
             if loaded == nil {
-                loaded = try? await NETunnelProviderManager.loadAllFromPreferences().first
+                // 同样按 bundle id 挑我们自己的，不能拿 first（可能是别的代理 App 的）
+                loaded = (try? await NETunnelProviderManager.loadAllFromPreferences())?
+                    .first { (m: NETunnelProviderManager) -> Bool in
+                        (m.protocolConfiguration as? NETunnelProviderProtocol)?
+                            .providerBundleIdentifier == Shared.tunnelBundleID
+                    }
             }
             let manager = loaded ?? NETunnelProviderManager()
             let proto = NETunnelProviderProtocol()
@@ -507,6 +522,19 @@ final class TunnelManager: ObservableObject {
         }
         switchNotice = "正在把分组「\(groupName)」切到 \(node.title)…"
         return true
+    }
+
+    /// 用 App 现在的节点表把「核心里的节点名」补回来。
+    /// coreNodeNames 只在 connect() 里填过，App 重启 / 从别的 VPN 切回来时是空的，
+    /// 那时点节点会被判成不支持无感切换（弹「断开并重连」）。
+    func rebuildNames(nodes: [Node], groups: [NodeGroup], settings: Settings, active: Node?) {
+        guard activeMode == "tsubasa", let active, !nodes.isEmpty else { return }
+        let plan = ConfigBuilder.resolveGroups(rules: [], groups: groups, nodes: nodes)
+        let named = ConfigBuilder.coreNames(node: active, nodes: nodes, plan: plan.resolved)
+        if coreNodeNames.isEmpty {
+            coreNodeNames = named.names
+            coreNodeList = named.ordered
+        }
     }
 
     /// 节点在核心里的名字（没记就是空）

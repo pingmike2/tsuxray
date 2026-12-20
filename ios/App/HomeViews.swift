@@ -15,6 +15,15 @@ struct ContentView: View {
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
+        // App 被杀过再打开、或从别的 VPN 切回来时，TunnelManager 手里的
+        // coreNodeNames 是空的（它只在 connect 里填）。那样点节点会判成
+        // 「不支持无感切换」而弹出断开重连。这里拿 AppState 的节点表补回来。
+        .task { tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
+                                    settings: state.settings, active: state.activeNode) }
+        .onChange(of: state.nodes) { _ in
+            tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
+                                settings: state.settings, active: state.activeNode)
+        }
     }
 }
 
