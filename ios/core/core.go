@@ -121,6 +121,12 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 		defer close(stop)
 		for {
 			pkt, rerr := dev.ReadPacket()
+			// ErrNoPacket 只是「这 200ms 没包」（读是带超时的非阻塞轮询），
+			// 不是错。当成致命错误 return 会让读包 goroutine 永久退出，
+			// 之后 InputPacket 再也拿不到包 —— 隧道起来了但一个字节都不通。
+			if errors.Is(rerr, relay.ErrNoPacket) {
+				continue
+			}
 			if rerr != nil {
 				return
 			}
