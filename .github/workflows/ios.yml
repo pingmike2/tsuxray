@@ -61,7 +61,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/Frameworks/TsuxrayCore.xcframework
-          key: core-${{ runner.os }}-${{ hashFiles('ios/core/core.go', 'ios/core/go.mod', 'ios/core/go.sum') }}
+          # 缓存键必须覆盖整个 ios/core：vendor 进去的 yamabiko 改了（ios/core/yamabiko/**）
+          # 而 core.go/go.mod/go.sum 没变时，键不变会命中旧 xcframework，改动根本进不了包。
+          key: core-${{ runner.os }}-${{ hashFiles('ios/core/**') }}
 
       - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
         if: steps.corecache.outputs.cache-hit != 'true'
