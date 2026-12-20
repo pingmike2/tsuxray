@@ -70,12 +70,10 @@ enum ConfigBuilder {
         return yamabikoSingleConfig(node: node, settings: settings, rules: rules)
     }
 
-    /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
-    /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
-    static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
-                                    rules: [ManualRule],
-                                    plan: [ResolvedGroup]) -> String {
-        // 当前节点排最前，然后是规则要用的节点，其余 tsubasa 节点跟在后面。
+    /// 多节点配置里每个节点的名字（App 侧 id → 核心里的名字）。
+    /// 生成配置和发 /switch 指令必须用同一套名字，所以抽成公共函数。
+    static func coreNames(node activeNode: Node, nodes: [Node], plan: [ResolvedGroup])
+        -> (ordered: [Node], names: [UUID: String]) {
         var ordered: [Node] = [activeNode]
         for item in plan where !ordered.contains(where: { $0.id == item.node.id }) {
             ordered.append(item.node)
@@ -83,9 +81,7 @@ enum ConfigBuilder {
         for item in nodes where item.isTsubasa && !ordered.contains(where: { $0.id == item.id }) {
             ordered.append(item)
         }
-        // 节点名是核心认节点的唯一标识：空名用地址顶上，重名加序号。
         var used = Set<String>()
-        var uriLines: [String] = []
         var names: [UUID: String] = [:]
         for item in ordered {
             var base = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -95,8 +91,18 @@ enum ConfigBuilder {
             while used.contains(name) { name = "\(base) #\(round)"; round += 1 }
             used.insert(name)
             names[item.id] = name
-            uriLines.append("\"\(tomlEscape(item.tsubasaCoreURI))\"")
         }
+        return (ordered, names)
+    }
+
+    /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
+    /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
+    static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
+                                    rules: [ManualRule],
+                                    plan: [ResolvedGroup]) -> String {
+        // 节点名是核心认节点的唯一标识：空名用地址顶上，重名加序号。
+        let (ordered, names) = coreNames(node: activeNode, nodes: nodes, plan: plan)
+        let uriLines: [String] = ordered.map { "\"\(tomlEscape($0.tsubasaCoreURI))\"" }
 
         var out = "nodes = [\(uriLines.joined(separator: ", "))]\n"
         out += "active = \"\(tomlEscape(names[activeNode.id] ?? activeNode.title))\"\n"

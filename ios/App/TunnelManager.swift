@@ -28,6 +28,16 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var probing = false
     /// 普通节点没有 /status，就经隧道打一次 204 看看延迟
     @Published private(set) var tunnelDelayMs: Int?
+    /// 最近一次无感切换的结果提示（成功/失败的文字，界面显示一下）
+    @Published var switchNotice: String?
+    /// 隧道此刻真正在用的节点 / 各分组用的节点（来自 /status，无感切换后跟着变）
+    @Published private(set) var liveActive: String = ""
+    @Published private(set) var liveExits: [String] = []
+    /// 本次连接生成配置时的核心节点名（id → 名字），发切换指令要用
+    private var coreNodeNames: [UUID: String] = [:]
+    private var coreNodeList: [Node] = []
+    private var lastReplyID = ""
+
     /// 扩展回消息的情况：ok / HTTP xxx / 扩展没有回应（给界面排查用）
     @Published private(set) var channel = ""
 
@@ -155,6 +165,14 @@ final class TunnelManager: ObservableObject {
         warnings += groupPlan.warnings
         var tags: [String: String] = [:]
         for item in groupPlan.resolved { tags[item.name] = item.tag }
+        if node.isTsubasa {
+            let named = ConfigBuilder.coreNames(node: node, nodes: nodes, plan: groupPlan.resolved)
+            coreNodeNames = named.names
+            coreNodeList = named.ordered
+        } else {
+            coreNodeNames = [:]
+            coreNodeList = []
+        }
         laneTags = tags
         laneRtt = [:]
         laneProblem = [:]
@@ -274,6 +292,7 @@ final class TunnelManager: ObservableObject {
                     : "隧道核心没有在运行" + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)")
                 if mirror.running, !mirror.statusBody.isEmpty { take(status: mirror.statusBody) }
                 if !mirror.logs.isEmpty { appendLog(mirror.logs) }
+                take(reply: mirror.reply)
             } else {
                 channel = "拿不到隧道状态（消息和快照都没有）"
             }
@@ -307,6 +326,8 @@ final class TunnelManager: ObservableObject {
         guard let data = body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return }
+        liveActive = (json["active"] as? String) ?? ""
+        liveExits = (json["exits"] as? [String]) ?? []
         let stats = json["stats"] as? [String: Any] ?? [:]
         bytesUp = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
         bytesDown = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
@@ -357,8 +378,54 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    /// 扩展执行指令的回执：同一条只处理一次
+    private func take(reply: CommandReply?) {
+        guard let reply, reply.id != lastReplyID else { return }
+        lastReplyID = reply.id
+        switchNotice = reply.ok ? nil : "切换失败：\(reply.text)"
+    }
+
     /// 给节点测延迟。tsubasa 节点用核心的 relay probe（派生密钥要 64 MiB，只能在 App 进程里做）；
     /// 探测走节点服务器地址，适配器把这些地址当成 outside（VPN 外），连着也能测。
+    /// 能不能无感切换：tsubasa 隧道在跑，且目标节点在启动时的节点列表里。
+    /// 普通节点（Xray 核心）没有热切换，只能重连。
+    func canSwitchLive(to node: Node) -> Bool {
+        guard activeMode == "tsubasa", connected, let name = coreNodeNames[node.id] else { return false }
+        return !name.isEmpty
+    }
+
+    /// 无感切换当前节点：写一条指令，扩展 2 秒内执行 /switch。
+    /// 旧连接在旧节点上跑完，新连接走新节点，隧道不断。
+    /// 返回 false 表示这个节点不支持无感，调用方自己决定是否重连。
+    @discardableResult
+    func switchLive(to node: Node) -> Bool {
+        guard let name = coreNodeNames[node.id] else { return false }
+        guard CommandStore.write(Command(id: UUID().uuidString, op: "switch", exit: name, lane: nil)) else {
+            switchNotice = "切换指令没写进去"
+            return true
+        }
+        switchNotice = "正在切到 \(node.title)…"
+        return true
+    }
+
+    /// 无感切换某个分组用的节点
+    @discardableResult
+    func switchLane(groupName: String, to node: Node) -> Bool {
+        guard activeMode == "tsubasa", let name = coreNodeNames[node.id] else { return false }
+        let lane = laneTags[groupName] ?? laneTags.first { $0.key.lowercased() == groupName.lowercased() }?.value
+        guard let lane else {
+            switchNotice = "规则里没用到分组「\(groupName)」，不用切"
+            return true
+        }
+        guard CommandStore.write(Command(id: UUID().uuidString, op: "lane", exit: name, lane: lane)) else {
+            switchNotice = "切换指令没写进去"
+        }
+        return true
+    }
+
+    /// 节点在核心里的名字（没记就是空）
+    func coreName(of node: Node) -> String { coreNodeNames[node.id] ?? "" }
+
     func clearLatency() { nodeLatency = [:] }
 
     func probeNodes(_ nodes: [Node]) async {

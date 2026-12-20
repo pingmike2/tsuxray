@@ -40,6 +40,7 @@ struct Mirror: Codable {
     var coreError: String
     var statusBody: String   // tsubasa 的 /status 原文
     var logs: String
+    var reply: CommandReply? // 最近一条指令的回执
     var messages: Int        // 扩展一共收到过几条 App 消息
     var reads: Int           // 一共从适配器读到几个包
     var writes: Int          // 一共往适配器写了几个包
@@ -62,4 +63,38 @@ enum MirrorStore {
         guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Mirror.self, from: data)
     }
+}
+
+/// App 交给扩展的指令（写进 App Group，扩展巡检时读）。
+/// sendProviderMessage 在无签名包上不送达，所以换节点这类"要扩展做事"的请求走文件。
+/// op: switch（换当前节点）/ lane（换某个分组用的节点）
+struct Command: Codable {
+    var id: String          // UUID，每条指令唯一，扩展据此去重
+    var op: String
+    var exit: String        // 目标节点在核心里的名字
+    var lane: String?       // op == lane 时：分组对应的 lane 名
+}
+
+enum CommandStore {
+    static var fileURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MirrorStore.groupID)?
+            .appendingPathComponent("tunnel-command.json")
+    }
+
+    static func write(_ command: Command) -> Bool {
+        guard let url = fileURL, let data = try? JSONEncoder().encode(command) else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
+    }
+
+    static func read() -> Command? {
+        guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Command.self, from: data)
+    }
+}
+
+/// 扩展对指令的回执
+struct CommandReply: Codable {
+    var id: String
+    var ok: Bool
+    var text: String
 }

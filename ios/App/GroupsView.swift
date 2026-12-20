@@ -46,9 +46,19 @@ struct GroupsView: View {
                 }
             }
             .navigationTitle("分组")
+            .overlay(alignment: .bottom) {
+                if let notice = tunnel.switchNotice {
+                    Text(notice)
+                        .font(.footnote).padding(8)
+                        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.bottom, 8)
+                }
+            }
             .sheet(item: $newGroup) { group in
                 NavigationView {
-                    GroupEditor(group: group, isNew: true).environmentObject(state)
+                    GroupEditor(group: group, isNew: true)
+                        .environmentObject(state)
+                        .environmentObject(tunnel)
                 }
                 .navigationViewStyle(.stack)
             }
@@ -77,6 +87,7 @@ struct GroupsView: View {
 
 struct GroupEditor: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var tunnel: TunnelManager
     @Environment(\.dismiss) private var dismiss
     @State var group: NodeGroup
     var isNew: Bool = false
@@ -116,6 +127,10 @@ struct GroupEditor: View {
                 ForEach(members) { node in
                     Button {
                         group.selectedNodeID = node.id
+                        // 连着的时候立刻无感切换（tsubasa）；隧道会把这个组的新连接走到新节点
+                        if tunnel.connected {
+                            tunnel.switchLane(groupName: group.name, to: node)
+                        }
                     } label: {
                         HStack {
                             Text(node.title)

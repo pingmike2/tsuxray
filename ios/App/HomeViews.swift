@@ -24,6 +24,7 @@ struct HomeView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var tunnel: TunnelManager
     @State private var showLog = false
+    @State private var switchedWhileConnected: Node?
 
     var body: some View {
         NavigationView {
@@ -31,7 +32,15 @@ struct HomeView: View {
                 Section {
                     if let node = state.activeNode {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(node.title).font(.headline)
+                            HStack(spacing: 6) {
+                                Text(node.title).font(.headline)
+                                if tunnel.connected, !tunnel.liveActive.isEmpty,
+                                   tunnel.liveActive != tunnel.coreName(of: node) {
+                                    // 无感切换还没落地 / 失败：显示核心实际在用的
+                                    Text("实际：\(tunnel.liveActive)")
+                                        .font(.caption).foregroundColor(.orange)
+                                }
+                            }
                             Text("\(node.typeLabel) · \(node.endpoint)")
                                 .font(.subheadline).foregroundColor(.secondary)
                             if node.isTsubasa {
@@ -53,6 +62,12 @@ struct HomeView: View {
                             ForEach(state.nodes) { node in
                                 Button("\(node.title) ‹\(node.typeLabel)›") {
                                     state.activeNodeID = node.id
+                                    if tunnel.connected {
+                                        if !tunnel.switchLive(to: node) {
+                                            // 普通节点（Xray）没有热切换：只能重连
+                                            switchedWhileConnected = node
+                                        }
+                                    }
                                 }
                             }
                         } label: {
@@ -136,6 +151,9 @@ struct HomeView: View {
                     if let problem = tunnel.problem {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
+                    if let notice = tunnel.switchNotice {
+                        Text(notice).font(.footnote).foregroundColor(.secondary)
+                    }
                     if tunnel.connected && !tunnel.channel.isEmpty && tunnel.channel != "ok" {
                         Text(tunnel.channel)
                             .font(.caption).foregroundColor(.secondary)
@@ -160,6 +178,26 @@ struct HomeView: View {
             .navigationTitle("TsuXray")
             .sheet(isPresented: $showLog) {
                 LogView().environmentObject(tunnel)
+            }
+            .alert(item: $switchedWhileConnected) { node in
+                Alert(
+                    title: Text("切换到 \(node.title)"),
+                    message: Text("这个节点所在的核心不支持无感切换，需要断开重连。"),
+                    primaryButton: .default(Text("断开并重连")) {
+                        tunnel.disconnect()
+                        let settings = state.settings
+                        let nodes = state.nodes
+                        let groups = state.groups
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            await tunnel.connect(node: node, settings: settings,
+                                                 nodes: nodes, groups: groups)
+                        }
+                    },
+                    secondaryButton: .cancel(Text("取消")) {
+                        state.activeNodeID = state.nodes.first { $0.title == tunnel.liveActive }?.id
+                    }
+                )
             }
         }
         .navigationViewStyle(.stack)
@@ -218,10 +256,10 @@ struct NodesView: View {
     @State private var showNewMenu = false
     @State private var switchedWhileConnected: Node?
 
-    /// 点一行就把这个节点设为当前节点；正在连着的话给一个"断开并重连"
+    /// 点卡片把这个节点设为当前节点。连着的时候：tsubasa 无感切换；普通节点才重连。
     private func select(_ node: Node) {
         state.activeNodeID = node.id
-        if tunnel.connected || tunnel.connecting {
+        if tunnel.connected, !tunnel.switchLive(to: node) {
             switchedWhileConnected = node
         }
     }

@@ -31,6 +31,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let countLock = NSLock()
     private var messageCount = 0
     private var readCount = 0
+    private var lastCommandID = ""      // 已经处理过的指令，别重复执行
+    private var reply: CommandReply?
 
     // MARK: - 生命周期
 
@@ -288,6 +290,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    private func escaped(_ text: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&=+#?")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text
+    }
+
     private func mask(_ prefix: Int) -> String {
         let bits: UInt32 = prefix <= 0 ? 0 : (prefix >= 32 ? ~0 : ~UInt32(0) << UInt32(32 - prefix))
         return "\(bits >> 24).\((bits >> 16) & 0xff).\((bits >> 8) & 0xff).\(bits & 0xff)"
@@ -366,7 +374,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             mode: mode, time: Date(), running: running, coreError: coreError,
             statusBody: statusBody,
             logs: mode == "tsubasa" ? "" : note(nil, read: true),
-            messages: counts.0, reads: counts.1, writes: adapter.writtenCount))
+            messages: counts.0, reads: counts.1, writes: adapter.writtenCount, reply: reply))
+    }
+
+    /// App 写进 App Group 的指令：换当前节点 / 换某个分组用的节点。
+    /// tsubasa 的 /switch 是无缝的：旧连接在旧节点上跑完，新连接走新节点，隧道不断。
+    private func runCommand() {
+        guard mode == "tsubasa", let command = CommandStore.read(),
+              command.id != lastCommandID else { return }
+        lastCommandID = command.id
+        var target = "/switch?exit=" + escaped(command.exit)
+        if let lane = command.lane, !lane.isEmpty { target += "&lane=" + escaped(lane) }
+        let raw = TsuxrayTsubasaControl("POST", target, "")
+        var ok = false
+        var text = ""
+        if let data = raw.data(using: .utf8),
+           let answer = try? JSONDecoder().decode(TunnelAnswer.self, from: data) {
+            ok = answer.status == 200 || answer.status == 202
+            text = ok ? "已切到 \(command.exit)" : answer.body
+        } else {
+            text = "核心没有回应"
+        }
+        let what = (command.lane ?? "").isEmpty ? "节点" : "分组 \(command.lane ?? "")"
+        note("切换\(what)到 \(command.exit)：\(text)")
+        reply = CommandReply(id: command.id, ok: ok, text: text)
     }
 
     /// 核心自己停了，VPN 跟着停，并给出原因
@@ -375,6 +406,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         timer.schedule(deadline: .now() + 2, repeating: 2)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
+            self.runCommand()
             self.mirror()
             guard self.reading, !self.stopping else { return }
             if self.mode == "tsubasa" {
