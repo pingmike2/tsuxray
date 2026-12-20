@@ -419,7 +419,9 @@ final class TunnelManager: ObservableObject {
         }
         guard CommandStore.write(Command(id: UUID().uuidString, op: "lane", exit: name, lane: lane)) else {
             switchNotice = "切换指令没写进去"
+            return true
         }
+        switchNotice = "正在把分组「\(groupName)」切到 \(node.title)…"
         return true
     }
 
