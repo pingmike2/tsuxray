@@ -81,9 +81,17 @@ enum CommandStore {
             .appendingPathComponent("tunnel-command.json")
     }
 
+    /// Darwin 通知名：App 写完指令立刻通知扩展，不用等它 2 秒一次的轮询
+    /// （那是切换节点「不流畅」的来源）。
+    static let didWriteNotification = "cc.bgb.tsuxray.command"
+
     static func write(_ command: Command) -> Bool {
         guard let url = fileURL, let data = try? JSONEncoder().encode(command) else { return false }
-        return (try? data.write(to: url, options: .atomic)) != nil
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(didWriteNotification as CFString), nil, nil, true)
+        return true
     }
 
     static func read() -> Command? {

@@ -13,6 +13,12 @@ import os
 /// - 普通节点：Xray-core 在本进程里跑一个只监听回环的 SOCKS 入站，适配器的包
 ///   交给 hev-socks5-tunnel（lwIP，C）变成 SOCKS 连接。两者共用一个 Go 运行时
 ///   （只有一个 framework）。
+/// Darwin 通知的回调是 C 函数指针，拿不到 self，用这个全局弱引用找回 provider。
+/// 只在扩展进程里用（App 那边不会设）。
+private weak var tsubasaTunnelProvider: PacketTunnelProvider?
+/// Darwin 通知只需要注册一次（watchCore 可能被调多次）。
+private var commandNotificationHooked = false
+
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let log = Logger(subsystem: "cc.bgb.tsuxray", category: "tunnel")
     private var watch: DispatchSourceTimer?
@@ -559,6 +565,21 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         timer.resume()
         watch = timer
+        // App 写完切换指令会发 Darwin 通知，收到立刻执行，不用等下一个 2 秒
+        // 轮询（之前切节点要卡最多 2 秒才动）。
+        tsubasaTunnelProvider = self
+        if !commandNotificationHooked {
+            commandNotificationHooked = true
+            CFNotificationCenterAddObserver(
+                CFNotificationCenterGetDarwinNotifyCenter(),
+                nil,
+                { _, _, _, _, _ in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        tsubasaTunnelProvider?.runCommand()
+                    }
+                },
+                CommandStore.didWriteNotification as CFString, nil, .deliverImmediately)
+        }
     }
 
     // MARK: - 小事

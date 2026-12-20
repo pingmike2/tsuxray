@@ -165,7 +165,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="ios-v0.3.0"
+          # tag 跟 project.yml 的 MARKETING_VERSION 走：升了版本就发新 Release，
+          # 不再写死覆盖旧的那个。
+          VERSION=$(grep -m1 'MARKETING_VERSION:' ios/project.yml | sed 's/.*"\(.*\)".*/\1/')
+          TAG="ios-v${VERSION}"
+          # 同一版本重跑覆盖同一个 tag；不同版本是另一个 Release
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" TsuXray.ipa \
             --title "TsuXray iOS ${TAG}" \
