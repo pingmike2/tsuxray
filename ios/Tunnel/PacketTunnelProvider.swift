@@ -179,7 +179,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // 要阻塞最多 20 秒等核心起来，堵住主线程会被系统 watchdog 当场杀掉
                 // （无崩溃报告、无日志、足迹只有几 MB）。所以丢回后台线程。
                 DispatchQueue.global(qos: .userInitiated).async {
-                let fd = tsx_utun_fd()
+                // 先试 KVC（iOS 15 上一直能用），拿不到再扫 fd 表（iOS 16+ 的兜底，
+                // WireGuard / tun-rs 都这么做）。
+                tsx_trace(self.tracePath, "resolving utun fd")
+                var fd: Int32 = -1
+                if let flow = self.packetFlow,
+                   let kvc = flow.value(forKeyPath: "socket.fileDescriptor") as? Int32,
+                   kvc >= 0, tsx_is_utun_fd(kvc) != 0 {
+                    fd = kvc
+                    tsx_trace(self.tracePath, "utun fd via KVC = \(fd)")
+                }
+                if fd < 0 {
+                    fd = tsx_utun_fd()
+                    tsx_trace(self.tracePath, "utun fd via scan = \(fd)")
+                }
                 if fd < 0 {
                     completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
                     return
@@ -188,6 +201,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // 原 fd 归系统那边的会话所有，Go 关掉它会让隧道当场断掉；而且扫描
                 // fd 到用之间若有人 stop，fd 号会被回收，dup 之后要再确认还是 utun。
                 let dupFD = dup(fd)
+                tsx_trace(self.tracePath, "dup -> \(dupFD)")
                 guard dupFD >= 0, tsx_is_utun_fd(dupFD) != 0 else {
                     if dupFD >= 0 { close(dupFD) }
                     completionHandler(self.problem("适配器 fd 已失效（连接被停止？）"))
