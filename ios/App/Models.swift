@@ -606,7 +606,11 @@ enum LinkCodec {
             node.port = port
             node.password = password
             node.fec = flag(q["fec"], default: true)
-            node.obfs = flag(q["obfs"], default: false)
+            // obfs 的值是混淆方式（tls），不是 0/1 布尔：有值、且不是 0/false/off/no 就算开。
+            // 之前用 flag() 读，"tls" 不在 true 列表里 → 落到默认值（7efc469 改成 false 后
+            // 旧单端口节点的混淆被丢掉，服务端开着 obfs 的从此连不上）。
+            let obfsValue = (q["obfs"] ?? "").lowercased()
+            node.obfs = !obfsValue.isEmpty && !["0", "false", "off", "no"].contains(obfsValue)
             node.cc = flag(q["cc"], default: false)
             node.streams = flag(q["streams"], default: true)
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
