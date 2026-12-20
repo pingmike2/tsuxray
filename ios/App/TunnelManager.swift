@@ -124,7 +124,9 @@ final class TunnelManager: ObservableObject {
             if let started = connectStartedAt {
                 connectStartedAt = nil
                 if Date().timeIntervalSince(started) < 90 {
-                    if let m = MirrorStore.read() {
+                    if let crash = Self.takeCrashReport() {
+                        problem = "扩展崩溃了：\(crash)"
+                    } else if let m = MirrorStore.read() {
                         if !m.coreError.isEmpty {
                             problem = "扩展报错：\(m.coreError)"
                         } else if m.time >= started, !m.logs.isEmpty {
@@ -347,6 +349,18 @@ final class TunnelManager: ObservableObject {
             log.append(line)
         }
         if log.count > 400 { log.removeFirst(log.count - 400) }
+    }
+
+    /// 扩展写了崩溃信号就取走（取走后删除，避免下次重复报）
+    private static func takeCrashReport() -> String? {
+        guard let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+              let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-crash.txt"),
+                                     encoding: .utf8),
+              !text.isEmpty
+        else { return nil }
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("tunnel-crash.txt"))
+        return text
     }
 
     private func take(status body: String) {

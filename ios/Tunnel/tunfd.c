@@ -4,6 +4,11 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <os/proc.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "tunfd.h"
 
@@ -54,4 +59,29 @@ int tsx_utun_fd(void)
 unsigned long long tsx_available_memory(void)
 {
     return (unsigned long long)os_proc_available_memory();
+}
+
+/* 致命信号（Go 的 fatal error 会 abort -> SIGABRT）时写一行到 path，
+ * 让 App 在连接掉线后能读到"扩展是崩了"而不是被系统杀。 */
+static char tsx_crash_path[512];
+
+static void tsx_crash_handler(int sig)
+{
+    int fd = open(tsx_crash_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        char buf[64];
+        int n = snprintf(buf, sizeof buf, "signal %d", sig);
+        if (n > 0) write(fd, buf, (size_t)n);
+        close(fd);
+    }
+    _exit(128 + sig);
+}
+
+void tsx_install_crash_handler(const char *path)
+{
+    strncpy(tsx_crash_path, path, sizeof(tsx_crash_path) - 1);
+    tsx_crash_path[sizeof(tsx_crash_path) - 1] = '\0';
+    /* 只接 SIGABRT：Go 的 fatal error（含 out of memory）走 abort。
+     * SIGSEGV/SIGBUS 归 Go 运行时（栈增长靠它），不能抢。 */
+    signal(SIGABRT, tsx_crash_handler);
 }
