@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "tunfd.h"
 
@@ -104,4 +105,21 @@ unsigned long long tsx_footprint(void)
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
         return 0;
     return (unsigned long long)info.phys_footprint;
+}
+
+/* 一条立刻落盘、不被缓冲的痕迹（崩溃/被杀也能留下来）。
+ * 只用 open/write/close，不碰 stdio，任何线程调都安全。 */
+void tsx_trace(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm tm;
+    gmtime_r(&now, &tm);
+    int n = snprintf(stamp, sizeof stamp, "%02d:%02d:%02d ", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (n > 0) write(fd, stamp, (size_t)n);
+    write(fd, text, strlen(text));
+    write(fd, "\n", 1);
+    close(fd);
 }

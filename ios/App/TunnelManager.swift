@@ -124,7 +124,9 @@ final class TunnelManager: ObservableObject {
             if let started = connectStartedAt {
                 connectStartedAt = nil
                 if Date().timeIntervalSince(started) < 90 {
-                    if let crash = Self.takeCrashReport() {
+                    if let trace = Self.takeTrace() {
+                        problem = "扩展走到：\(trace)"
+                    } else if let crash = Self.takeCrashReport() {
                         problem = "扩展崩溃了：\(crash)"
                     } else if let err = Self.takeStderr() {
                         problem = "核心输出：\(err)"
@@ -363,6 +365,18 @@ final class TunnelManager: ObservableObject {
         else { return nil }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent("tunnel-crash.txt"))
         return text
+    }
+
+    /// 扩展一步一行的痕迹（崩溃/被系统杀掉也留得下，比快照可靠）
+    private static func takeTrace() -> String? {
+        guard let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+              let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-trace.txt"),
+                                     encoding: .utf8),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " | ")
     }
 
     /// 扩展 stderr（Go 的 panic/fatal error 落在这里）

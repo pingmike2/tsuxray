@@ -29,6 +29,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var phaseAt = Date()
     private var heartbeat: DispatchSourceTimer?
     private var coreLog = ""              // 启动阶段攒的核心日志（心跳里一并写进快照）
+    private var tracePath: String?       // 一步一行的痕迹文件（崩溃/被杀也留得下）
     private var lastCommandID = ""      // 已经处理过的指令，别重复执行
     private var reply: CommandReply?
 
@@ -50,6 +51,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
             tsx_install_crash_handler(dir.appendingPathComponent("tunnel-crash.txt").path)
             tsx_capture_stderr(dir.appendingPathComponent("tunnel-stderr.txt").path)
+            tracePath = dir.appendingPathComponent("tunnel-trace.txt").path
+            // 每次连接重新开始记，别混上一次的
+            unlink(tracePath ?? "")
+            tsx_trace(tracePath, "enter startTunnel")
         }
         // 一进来就落快照：App 靠它判断扩展有没有被拉起（连不上时最要紧的信息）
         let configText = (conf[Shared.configKey] as? String) ?? (conf[Shared.xrayKey] as? String) ?? ""
@@ -157,14 +162,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     completionHandler(self.problem("适配器建立失败: \(error.localizedDescription)"))
                     return
                 }
+                // setTunnelNetworkSettings 的回调在主线程上：TsuxrayStartTsubasaFD
+                // 要阻塞最多 20 秒等核心起来，堵住主线程会被系统 watchdog 当场杀掉
+                // （无崩溃报告、无日志、足迹只有几 MB）。所以丢回后台线程。
+                DispatchQueue.global(qos: .userInitiated).async {
                 let fd = tsx_utun_fd()
                 if fd < 0 {
                     completionHandler(self.problem("找不到系统的适配器 (utun fd)"))
                     return
                 }
                 self.setPhase("调用 StartTsubasaFD（fd=\(fd)，等核心启动）")
+                tsx_trace(self.tracePath, "before TsuxrayStartTsubasaFD fd=\(fd) config=\(config.count) chars")
                 var startError: NSError?
                 let settings = TsuxrayStartTsubasaFD(config, state, Int(fd), &startError)
+                tsx_trace(self.tracePath, "after TsuxrayStartTsubasaFD -> \(settings.count) chars, err=\(startError?.localizedDescription ?? "nil")")
                 if let startError {
                     completionHandler(self.problem(startError.localizedDescription))
                     return
@@ -180,6 +191,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.reading = true
                 self.watchCore()
                 completionHandler(nil)
+                }
             }
         }
     }
