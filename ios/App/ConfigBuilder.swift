@@ -131,6 +131,14 @@ enum ConfigBuilder {
 
         var out = "nodes = [\(uriLines.joined(separator: ", "))]\n"
         out += "active = \"\(tomlEscape(names[activeNode.id] ?? activeNode.title))\"\n"
+        // prepare() 里无条件跑 `PSK: pskFor(pw)`。不写 password= 时 pw 是空串，
+        // App 预先派生的 keys 里没有 ""（只有各节点的密码）→ pskFor 当场
+        // crypto.DerivePSK，一次 64 MiB，iOS 扩展 50 MiB 额度当场被杀（无崩溃
+        // 报告、无日志，trace 停在 go prep: pskFor 之后）。写成当前节点的密码，
+        // 就能命中 App 传进来的 keys 缓存，不再派生。
+        if !activeNode.password.isEmpty {
+            out += "password = \"\(tomlEscape(activeNode.password))\"\n"
+        }
         out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
         out += hopAndRateLines(activeNode)
         out += "tun-mtu = 1380\n"
