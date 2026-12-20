@@ -26,6 +26,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let countLock = NSLock()
     private var messageCount = 0
     private var readCount = 0
+    private var phase = "启动"            // 当前走到哪一步（阶段心跳，见 setPhase）
+    private var phaseAt = Date()
+    private var heartbeat: DispatchSourceTimer?
     private var lastCommandID = ""      // 已经处理过的指令，别重复执行
     private var reply: CommandReply?
 
@@ -48,6 +51,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             mode: mode, time: Date(), running: false, coreError: "", statusBody: "",
             logs: "扩展已启动 mode=\(mode)，配置 \(configText.count) 字符",
             messages: 0, reads: 0, writes: 0, reply: nil))
+        setPhase("已进扩展")
+        startHeartbeat()
         switch mode {
         case "tsubasa":
             startTsubasa(conf, completionHandler)
@@ -139,8 +144,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         adapter.flow = packetFlow
         let state = stateDirectory()
 
+        setPhase("准备调用核心")
         DispatchQueue.global(qos: .userInitiated).async {
             var error: NSError?
+            self.setPhase("调用 StartTsubasa（等核心启动）")
             let settings = TsuxrayStartTsubasa(config, state, adapter, &error)
             if let error {
                 completionHandler(self.problem(error.localizedDescription))
@@ -151,12 +158,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 completionHandler(self.problem("核心没有给出适配器该有的东西"))
                 return
             }
+            self.setPhase("核心已启动，配置适配器（\(settings.count) 字节）")
             self.apply(wanted, outside: wanted.outside) { error in
                 if let error {
                     TsuxrayStopTsubasa()
                     completionHandler(error)
                     return
                 }
+                self.heartbeat?.cancel()
+                self.heartbeat = nil
                 self.reading = true
                 self.read()
                 self.watchCore()
@@ -238,6 +248,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               limit-nofile: 65535
 
             """
+            self.heartbeat?.cancel()
+            self.heartbeat = nil
             self.reading = true
             self.watchCore()
             DispatchQueue.global(qos: .userInitiated).async {
@@ -417,6 +429,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let dir = base.appendingPathComponent("yamabiko", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.path
+    }
+
+    /// 阶段心跳：把"走到哪一步、这一步已多久"写进快照。
+    /// 扩展在启动途中被系统杀掉时，这是它留下的最后一句。
+    private func setPhase(_ name: String) {
+        phase = name
+        phaseAt = Date()
+        beat()
+    }
+
+    private func beat() {
+        let seconds = Int(Date().timeIntervalSince(phaseAt))
+        MirrorStore.write(Mirror(
+            mode: mode, time: Date(), running: false, coreError: "",
+            statusBody: "", logs: "阶段「\(phase)」已 \(seconds) 秒",
+            messages: 0, reads: 0, writes: 0, reply: nil))
+    }
+
+    private func startHeartbeat() {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in self?.beat() }
+        timer.resume()
+        heartbeat = timer
     }
 
     private func note(_ text: String?, read: Bool = false) -> String {
