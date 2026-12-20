@@ -183,8 +183,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // WireGuard / tun-rs 都这么做）。
                 tsx_trace(self.tracePath, "resolving utun fd")
                 var fd: Int32 = -1
-                if let flow = self.packetFlow,
-                   let kvc = flow.value(forKeyPath: "socket.fileDescriptor") as? Int32,
+                if let kvc = self.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32,
                    kvc >= 0, tsx_is_utun_fd(kvc) != 0 {
                     fd = kvc
                     tsx_trace(self.tracePath, "utun fd via KVC = \(fd)")
