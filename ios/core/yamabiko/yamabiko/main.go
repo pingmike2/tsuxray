@@ -116,17 +116,21 @@ func sendBufferFor(limit int64) int {
 // is wrong with the configuration is returned, not printed: the command
 // prints it and exits, a program using the package decides for itself.
 func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
+	tracef("prep: validate")
 	if err := validateYamabikoDoc(doc); err != nil {
 		return nil, fmt.Errorf("invalid config: %v", err)
 	}
 
 	// Password: env wins over the file, so it can stay out of the config.
 	pw := configPassword(doc)
+	tracef("prep: password read (%d chars)", len(pw))
 
 	// Exits come from either the structured `nodes` list (each node self-contained
 	// — its own server/password/transport/obfs) or the legacy `exits`/`server`
 	// keys (sharing the global password). `nodes` takes precedence.
+	tracef("prep: nodesFromDoc")
 	nodes, err := nodesFromDoc(doc)
+	tracef("prep: nodesFromDoc done, %d nodes, err=%v", len(nodes), err)
 	if err != nil {
 		return nil, err
 	}
@@ -158,10 +162,12 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 		return nil, errors.New("tun-addr required (e.g. tun-addr = \"10.9.0.2/24\")")
 	}
 
+	tracef("prep: ParseWindowIPTotal")
 	win, err := relay.ParseWindowIPTotal(doc.Str("window", "auto"))
 	if err != nil {
 		return nil, fmt.Errorf("window: %v", err)
 	}
+	tracef("prep: ParseRate")
 	maxRate, err := relay.ParseRate(doc.Str("max-rate", ""))
 	if err != nil {
 		return nil, fmt.Errorf("max-rate: %v", err)
@@ -170,11 +176,13 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	if err != nil {
 		return nil, fmt.Errorf("policy: %v", err)
 	}
+	tracef("prep: transport")
 	tp, err := parseYamabikoTransport(doc.Str("transport", "udp"))
 	if err != nil {
 		return nil, err
 	}
 
+	tracef("prep: pskFor")
 	cfg := relay.Config{
 		PSK: pskFor(pw), Win: win, MaxWire: doc.Int("mtu", 1452), Policy: pol, MaxRate: maxRate,
 		Calibrate: doc.Bool("calibrate", true),
@@ -205,23 +213,29 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	// tunnel's own wire must not: see wireControl.
 	tunName := doc.Str("tun", "yamabiko0")
 	if strings.TrimSpace(doc.Str("socks-listen", "")) == "" {
+		tracef("prep: wireControl")
 		cfg.Control = wireControl(tunName)
+		tracef("prep: wireControl done")
 		probeControl = cfg.Control
 	}
 	activeNode, haveNode := pickNode(nodes, doc.Str("active", ""))
 	if len(nodes) > 0 && !haveNode {
 		return nil, fmt.Errorf("active node %q does not exist", doc.Str("active", ""))
 	}
+	tracef("prep: pickNode/applyNode")
 	activeNodeBuild := nodeBuild{}
 	if haveNode {
 		activeNodeBuild = applyNode(cfg, activeNode, cfg.PSK)
+		tracef("prep: activeNodeBuild.Cfg.Validate")
 		if err := activeNodeBuild.Cfg.Validate(); err != nil {
 			return nil, fmt.Errorf("node %q config: %v", activeNode.Name, err)
 		}
+		tracef("prep: activeNodeBuild ok")
 	} else if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 
+	tracef("prep: done")
 	return &prepared{cfg: cfg, nodes: nodes, exitNames: exitNames, addrs: addrs, tunAddr: tunAddr, tunName: tunName,
 		tp: tp, activeNode: activeNode, haveNode: haveNode, activeNodeBuild: activeNodeBuild}, nil
 }
