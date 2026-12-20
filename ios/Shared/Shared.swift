@@ -40,10 +40,10 @@ struct Mirror: Codable {
     var coreError: String
     var statusBody: String   // tsubasa 的 /status 原文
     var logs: String
-    var reply: CommandReply? // 最近一条指令的回执
     var messages: Int        // 扩展一共收到过几条 App 消息
     var reads: Int           // 一共从适配器读到几个包
     var writes: Int          // 一共往适配器写了几个包
+    var reply: CommandReply? // 最近一条指令的回执（加成员要加在最后：调用处按声明顺序传参）
 }
 
 enum MirrorStore {
