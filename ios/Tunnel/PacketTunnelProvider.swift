@@ -164,7 +164,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
                 self.setPhase("调用 StartTsubasaFD（fd=\(fd)，等核心启动）")
                 var startError: NSError?
-                let settings = TsuxrayStartTsubasaFD(config, state, Int32(fd), &startError)
+                let settings = TsuxrayStartTsubasaFD(config, state, Int(fd), &startError)
                 if let startError {
                     completionHandler(self.problem(startError.localizedDescription))
                     return
