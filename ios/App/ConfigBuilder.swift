@@ -166,12 +166,10 @@ enum ConfigBuilder {
 
         out += "\n[route]\n"
         out += "ipv6 = \"\(ipv6Route(settings))\"\n"
-        // 国内直连要核心加载各国 IP 段表（networks.gz 解压 + 解析成几万个前缀）。
-        // 实测这一步让 Go 内存从 76MB 涨到 144MB —— 而 iOS 的包里扩展只有
-        // 约 50MB 额度，超了系统直接把进程干掉（无崩溃报告、无日志、trace 停在
-        // 「调用 StartTunnel」）。所以扩展里一律不加载，国内直连交给 Xray 节点
-        // （走 geoip:cn / geosite:cn）或手动规则。
-        out += "domestic = \"none\"\n"
+        // 国内直连：ruleMode 0（国内直连）时打开核心的 china-direct，让它把
+        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连关掉。
+        // 之前为了排查内存被一律写成 none，等于强制全局，分流就没了。
+        out += "china-direct = \(settings.ruleMode == 0 ? "true" : "false")\n"
         // 直连网段交给核心自己在用户态处理（split=client）：
         // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉

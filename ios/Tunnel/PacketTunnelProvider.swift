@@ -254,6 +254,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 服务器自己不能进隧道，否则节点连不上（核心会把服务器列在 outside 里）
         v4.excludedRoutes = serverRoutes(in: config).compactMap(route)
         settings.ipv4Settings = v4
+        // IPv6：之前这里只配了 v4，没有 ipv6Settings —— 适配器根本没有 IPv6 地址，
+        // 系统手里的 IPv6 流量无处可去，所以「v6 不生效」。
+        // tun-addr = "10.9.0.2/24,fd09::2/64" 时（设置里选「隧道内 IPv6」）把 v6
+        // 也配上：地址取那一项，::/0 进隧道；没配 v6 时仍给一个 ::/0 → 但注意
+        // 核心在 block 模式下会拒掉 v6，这里不能自作主张放行。
+        if let v6addr = tunAddressV6(in: config) {
+            let v6 = NEIPv6Settings(addresses: [v6addr], networkPrefixLengths: [64])
+            v6.includedRoutes = [NEIPv6Route.default()]
+            // 节点服务器如果是 IPv6 地址，也要留在隧道外（否则连不上节点）
+            let v6servers = serverRoutesV6(in: config)
+            if !v6servers.isEmpty { v6.excludedRoutes = v6servers }
+            settings.ipv6Settings = v6
+        }
         let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
@@ -305,8 +318,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return out
     }
 
-    /// 配置里的 tun-addr（形如 "10.9.0.2/24"），只要地址那一段。
+    /// 配置里的 tun-addr（形如 "10.9.0.2/24" 或 "10.9.0.2/24,fd09::2/64"），
+    /// 只要 IPv4 地址那一段。
     private func tunAddress(in config: String) -> String? {
+        for part in tunAddrParts(in: config) where !part.contains(":") {
+            return part.split(separator: "/").first.map(String.init)
+        }
+        return nil
+    }
+
+    /// tun-addr 里的 IPv6 地址（有才返回）。
+    private func tunAddressV6(in config: String) -> String? {
+        for part in tunAddrParts(in: config) where part.contains(":") {
+            return part.split(separator: "/").first.map(String.init)
+        }
+        return nil
+    }
+
+    /// tun-addr 的整条字符串按逗号拆开：""10.9.0.2/24,fd09::2/64"" → ["10.9.0.2/24","fd09::2/64"]。
+    private func tunAddrParts(in config: String) -> [String] {
         for line in config.split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard text.hasPrefix("tun-addr") else { continue }
@@ -314,9 +344,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let rest = text[text.index(after: start)...]
             guard let end = rest.firstIndex(of: "\"") else { continue }
             let value = String(rest[rest.startIndex..<end])
-            return value.split(separator: "/").first.map(String.init)
+            return value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         }
-        return nil
+        return []
+    }
+
+    /// 节点服务器是 IPv6 字面量时，它要留在隧道外（否则连不上节点）。
+    private func serverRoutesV6(in config: String) -> [NEIPv6Route] {
+        var out: [NEIPv6Route] = []
+        for line in config.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("nodes") else { continue }
+            for piece in text.split(separator: "@") {
+                let host = piece.prefix { $0 != ":" && $0 != "?" && $0 != "#" && $0 != "\"" && $0 != "]" && $0 != "[" }
+                let ip = String(host)
+                if ip.isEmpty || ip.contains("://") { continue }
+                if ip.contains(":") {
+                    out.append(NEIPv6Route(destinationAddress: ip, networkPrefixLength: 128))
+                }
+            }
+        }
+        return out
     }
 
     // MARK: - Xray
