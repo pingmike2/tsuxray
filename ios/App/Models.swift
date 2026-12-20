@@ -601,6 +601,9 @@ enum LinkCodec {
             node.paths = max(1, min(16, Int(q["paths"] ?? "") ?? 4))
             let look = (q["look"] ?? "").lowercased()
             node.look = ["quic", "tls", "none"].contains(look) ? look : ""
+            // look 节点的伪装域名：核心要求 look 必须带 sni，URI 里没有就直接拒绝整份配置
+            // （"look=quic needs sni"）。之前这里没读 sni，导入后字段是空的。
+            node.sni = q["sni"] ?? q["look-name"] ?? ""
             node.via = q["via"] ?? ""
             node.hop = q["hop"] ?? ""
             node.maxRate = q["max-rate"] ?? ""
