@@ -243,7 +243,7 @@ struct NodesView: View {
                                     Text("\(node.typeLabel) · \(node.endpoint)")
                                         .font(.caption).foregroundColor(.secondary)
                                     if let ms = tunnel.nodeLatency[node.id] {
-                                        Text(ms > 0 ? "\(ms) ms" : (node.isTsubasa ? "超时" : "未测（只支持 tsubasa 节点）"))
+                                        Text(ms > 0 ? "\(ms) ms" : "超时/不通")
                                             .font(.caption)
                                             .foregroundColor(ms > 0 ? .green : .secondary)
                                     }

@@ -258,3 +258,20 @@ func TsubasaProbe(nodesJSON string) string {
 	}
 	return string(raw)
 }
+
+// XrayPing measures each node's latency with Xray's own pingBatch: configs is
+// the JSON of libXray's PingBatchRequest. The answer is a JSON array of
+// {"success":bool,"delay":ms,"error":""} in the order of the configs.
+func XrayPing(configs string) string {
+	data, err := xrayInvoke("pingBatch", json.RawMessage(configs))
+	if err != nil {
+		return "[]"
+	}
+	var answer struct {
+		Results json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil || len(answer.Results) == 0 {
+		return string(data)
+	}
+	return string(answer.Results)
+}

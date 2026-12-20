@@ -27,6 +27,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var readGeneration = 0
     private var readArmed = false
     private var lastRead = Date()
+    // 给 App 看的计数（Mirror）
+    private let countLock = NSLock()
+    private var messageCount = 0
+    private var readCount = 0
+    private var writeCount = 0
 
     // MARK: - 生命周期
 
@@ -88,6 +93,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// App 的问题：日志，以及 tsubasa 控制面（不出端口，进程内问）。
     override func handleAppMessage(_ messageData: Data,
                                    completionHandler: ((Data?) -> Void)?) {
+        countLock.lock(); messageCount += 1; countLock.unlock()
         guard let request = try? JSONDecoder().decode(TunnelRequest.self, from: messageData) else {
             completionHandler?(nil)
             return
@@ -321,6 +327,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let live = self.reading
             self.readLock.unlock()
             guard live else { return }
+            self.countLock.lock(); self.readCount += packets.count; self.countLock.unlock()
             for packet in packets {
                 TsuxrayInputTsubasaPacket(packet)
             }
@@ -339,12 +346,38 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// 把扩展此刻的情况写进 App Group，App 的消息送不到时读它
+    private func mirror() {
+        countLock.lock()
+        let counts = (messageCount, readCount, writeCount)
+        countLock.unlock()
+        let running = mode == "tsubasa" ? TsuxrayTsubasaRunning() : TsuxrayXrayRunning()
+        var statusBody = ""
+        var coreError = ""
+        if mode == "tsubasa" {
+            let raw = TsuxrayTsubasaControl("GET", "/status", "")
+            if let data = raw.data(using: .utf8),
+               let answer = try? JSONDecoder().decode(TunnelAnswer.self, from: data),
+               answer.status == 200 {
+                statusBody = answer.body
+            }
+            coreError = TsuxrayTsubasaLastError()
+        }
+        MirrorStore.write(Mirror(
+            mode: mode, time: Date(), running: running, coreError: coreError,
+            statusBody: statusBody,
+            logs: mode == "tsubasa" ? "" : note(nil, read: true),
+            messages: counts.0, reads: counts.1, writes: counts.2))
+    }
+
     /// 核心自己停了，VPN 跟着停，并给出原因
     private func watchCore() {
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 2, repeating: 2)
         timer.setEventHandler { [weak self] in
-            guard let self, self.reading, !self.stopping else { return }
+            guard let self else { return }
+            self.mirror()
+            guard self.reading, !self.stopping else { return }
             if self.mode == "tsubasa" {
                 if TsuxrayTsubasaRunning() {
                     self.rearmReadIfStale()
@@ -436,6 +469,7 @@ private final class Adapter: NSObject, TsuxrayPacketFlowProtocol {
 
     func writePacket(_ packet: Data?) {
         guard let packet, !packet.isEmpty else { return }
+        countLock.lock(); writeCount += 1; countLock.unlock()
         lock.lock()
         pending.append(packet)
         protocols.append(NSNumber(value: (packet[packet.startIndex] >> 4) == 6 ? AF_INET6 : AF_INET))

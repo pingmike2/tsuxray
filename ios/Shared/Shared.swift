@@ -29,3 +29,37 @@ struct TunnelAnswer: Codable {
     var status: Int
     var body: String
 }
+
+/// 扩展每 2 秒写一次的状态快照（App Group 里的文件）。
+/// sendProviderMessage 在无签名/自签安装的包上不一定会送达，所以扩展把自己的情况
+/// 也落成文件：消息通道没回应时 App 直接读这个文件。
+struct Mirror: Codable {
+    var mode: String
+    var time: Date
+    var running: Bool
+    var coreError: String
+    var statusBody: String   // tsubasa 的 /status 原文
+    var logs: String
+    var messages: Int        // 扩展一共收到过几条 App 消息
+    var reads: Int           // 一共从适配器读到几个包
+    var writes: Int          // 一共往适配器写了几个包
+}
+
+enum MirrorStore {
+    static let groupID = "group.cc.bgb.tsuxray"
+
+    static var fileURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
+            .appendingPathComponent("tunnel-mirror.json")
+    }
+
+    static func write(_ mirror: Mirror) {
+        guard let url = fileURL, let data = try? JSONEncoder().encode(mirror) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func read() -> Mirror? {
+        guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(Mirror.self, from: data)
+    }
+}

@@ -265,23 +265,40 @@ final class TunnelManager: ObservableObject {
         if activeMode.isEmpty { adoptMode() }
         if activeMode == "tsubasa" {
             if let answer = await control("GET", "/status") {
-                channel = answer.status == 200 ? "ok" : "HTTP \(answer.status)"
+                channel = answer.status == 200 ? "消息 ok" : "HTTP \(answer.status)"
                 if answer.status == 200 { take(status: answer.body) }
+            } else if let mirror = MirrorStore.read() {
+                // 消息没送到：读扩展落在 App Group 的快照
+                channel = "消息不通，读快照（扩展收到 \(mirror.messages) 条消息）"
+                if mirror.running, !mirror.statusBody.isEmpty { take(status: mirror.statusBody) }
+                if !mirror.logs.isEmpty { appendLog(mirror.logs) }
             } else {
-                channel = "扩展没有回应"
+                channel = "扩展没有回应，也没有快照"
             }
         } else if activeMode == "xray" {
             await measureTunnelDelay()
-            channel = tunnelDelayMs == nil ? "扩展没有回应" : "ok"
+            if let mirror = MirrorStore.read() {
+                if tunnelDelayMs == nil { channel = "消息不通，读快照" }
+                else { channel = "ok" }
+                if !mirror.logs.isEmpty { appendLog(mirror.logs) }
+            } else {
+                channel = tunnelDelayMs == nil ? "扩展没有回应" : "ok"
+            }
         } else {
             channel = "不知道隧道是什么模式"
         }
-        if let data = await send(TunnelRequest(op: "logs")),
-           let text = String(data: data, encoding: .utf8), !text.isEmpty {
-            let lines = text.split(separator: "\n").map(String.init)
-            log.append(contentsOf: lines)
-            if log.count > 400 { log.removeFirst(log.count - 400) }
+        if let data = await send(TunnelRequest(op: "logs")) {
+            appendLog(String(data: data, encoding: .utf8) ?? "")
         }
+    }
+
+    private func appendLog(_ text: String) {
+        guard !text.isEmpty else { return }
+        let known = Set(log)
+        for line in text.split(separator: "\n").map(String.init) where !known.contains(line) {
+            log.append(line)
+        }
+        if log.count > 400 { log.removeFirst(log.count - 400) }
     }
 
     private func take(status body: String) {
@@ -342,7 +359,7 @@ final class TunnelManager: ObservableObject {
     /// 探测走节点服务器地址，适配器把这些地址当成 outside（VPN 外），连着也能测。
     func probeNodes(_ nodes: [Node]) async {
         guard !probing else { return }
-        let targets = nodes.filter { $0.isTsubasa }
+        let targets = nodes
         guard !targets.isEmpty else { return }
         var list: [[String: Any]] = []
         for node in targets {
@@ -355,9 +372,44 @@ final class TunnelManager: ObservableObject {
                 "sni": node.sni,
             ])
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: list),
-              let text = String(data: data, encoding: .utf8) else { return }
+        let xrayNodes = targets.filter { !$0.isTsubasa }
+        guard !list.isEmpty || !xrayNodes.isEmpty else { return }
         probing = true
+        // 普通节点：Xray 自带的 pingBatch（每个节点一份只含一个 outbound 的配置，经它 HEAD 一个测速网址）
+        if !xrayNodes.isEmpty {
+            var configs: [[String: Any]] = []
+            for node in xrayNodes {
+                let out = ConfigBuilder.outbound(node)
+                configs.append(["xrayJson": try? JSONSerialization.data(
+                    withJSONObject: ["outbounds": [out, ["tag": "dns-out", "protocol": "dns"]]]),
+                    "outboundTag": "proxy"])
+            }
+            let request: [String: Any] = ["configs": configs, "timeout": 5,
+                                          "url": "https://www.gstatic.com/generate_204"]
+            if let data = try? JSONSerialization.data(withJSONObject: request),
+               let text = String(data: data, encoding: .utf8) {
+                let answer = await Task.detached(priority: .userInitiated) {
+                    TsuxrayPingXray(text)
+                }.value
+                var result = nodeLatency
+                if let raw = answer.data(using: .utf8),
+                   let rows = try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]] {
+                    for (index, row) in rows.enumerated() where index < xrayNodes.count {
+                        let ok = (row["success"] as? Bool) ?? false
+                        let ms = (row["delay"] as? NSNumber)?.int64Value ?? 0
+                        result[xrayNodes[index].id] = ok ? max(1, ms) : 0
+                    }
+                }
+                nodeLatency = result
+            }
+        }
+        let data = try? JSONSerialization.data(withJSONObject: list)
+        let text = data.flatMap { String(data: $0, encoding: .utf8) }
+        if text?.isEmpty != false {
+            probing = false
+            return
+        }
+        guard let text else { return }
         let answer = await Task.detached(priority: .userInitiated) {
             TsuxrayTsubasaProbe(text)
         }.value
