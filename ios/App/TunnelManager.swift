@@ -121,14 +121,22 @@ final class TunnelManager: ObservableObject {
         status = manager.connection.status
         poll?.cancel()
         poll = nil
-        switch status {
-        case .connected:
+        // 只要不是「已断开/无效」就把轮询开着，不再只认 .connected。
+        // iOS 17 + 自签（TrollStore 之外）的包上，系统可能把已经在转发流量的
+        // VPN 报成 .connecting / .reasserting —— 那样 poll 永不启动，
+        // refresh() 一次都不跑，界面上的流量、网速、日志就全是空的。
+        // 隧道真活着没有，由 refresh() 自己问核心判断。
+        if status != .disconnected && status != .invalid {
             poll = Task { [weak self] in
                 while !Task.isCancelled {
                     await self?.refresh()
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             }
+        }
+        switch status {
+        case .connected:
+            break
         case .disconnected, .invalid:
             // 连接刚试过就掉回 disconnected：把扩展留下的原因显示出来（此前这里什么都不显示）
             if let started = connectStartedAt {
@@ -188,6 +196,7 @@ final class TunnelManager: ObservableObject {
         warnings = []
         log = []
         activeMode = node.isTsubasa ? "tsubasa" : "xray"
+        messageTimeouts = 0      // 新会话重新试一次消息通道
 
         var rules: [ManualRule]
         do {
@@ -301,8 +310,15 @@ final class TunnelManager: ObservableObject {
 
     // MARK: 问隧道
 
+    /// 无签名（自签）的包上 sendProviderMessage 送不到扩展：连续几次超时之后
+    /// 就不要再每次都白等 4 秒了 —— 那会把 2 秒的刷新周期拖成 6 秒，界面还卡着。
+    /// 超过这个次数就只走 App Group 快照，连上成功后清零重来。
+    private var messageTimeouts = 0
+    private var messagesDead: Bool { messageTimeouts >= 3 }
+
     /// 问扩展。扩展万一不回（被系统挂起），4 秒后放弃，不能把整条轮询卡死。
     private func send(_ request: TunnelRequest) async -> Data? {
+        if messagesDead { return nil }
         guard let session = manager?.connection as? NETunnelProviderSession,
               let data = try? JSONEncoder().encode(request)
         else { return nil }
@@ -317,12 +333,22 @@ final class TunnelManager: ObservableObject {
                 continuation.resume(returning: value)
             }
             do {
-                try session.sendProviderMessage(data) { finish($0) }
+                try session.sendProviderMessage(data) { value in
+                    // 回调不在主线程：@MainActor 的属性要用 Task 回主线程改
+                    Task { @MainActor in self.messageTimeouts = 0 }
+                    finish(value)
+                }
             } catch {
+                Task { @MainActor in self.messageTimeouts += 1 }
                 finish(nil)
                 return
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 4) { finish(nil) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 4) {
+                if !done {
+                    Task { @MainActor in self.messageTimeouts += 1 }
+                }
+                finish(nil)
+            }
         }
     }
 
