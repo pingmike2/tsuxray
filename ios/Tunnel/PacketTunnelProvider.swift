@@ -54,8 +54,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         self.mode = mode
         // 诊断落盘：Go 的 panic / fatal error 打在 stderr，重定向进 App Group
-        if let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
+        if let dir = SharedDirectory.url {
             tsx_install_crash_handler(dir.appendingPathComponent("tunnel-crash.txt").path)
             tsx_capture_stderr(dir.appendingPathComponent("tunnel-stderr.txt").path)
             tracePath = dir.appendingPathComponent("tunnel-trace.txt").path
@@ -216,8 +215,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 // 核心也往同一个 trace 文件里打点：能分清是「没进 Go」还是「卡在 Go 里」
                 if let path = self.tracePath { TsuxraySetTraceFile(path) }
                 // 核心的日志也落盘：进程被杀时内存里那份就没了
-                if let dir = FileManager.default.containerURL(
-                    forSecurityApplicationGroupIdentifier: MirrorStore.groupID) {
+                if let dir = SharedDirectory.url {
                     var logError: NSError?
                     if !TsuxraySetLogFile(dir.appendingPathComponent("core-log.txt").path, &logError) {
                         tsx_trace(self.tracePath, "log file failed: \(logError?.localizedDescription ?? "?")")

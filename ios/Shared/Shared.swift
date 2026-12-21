@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// 扩展与 App 之间不变的东西：VPN 配置里放什么键、问什么、答什么。
 enum Shared {
@@ -46,12 +47,89 @@ struct Mirror: Codable {
     var reply: CommandReply? // 最近一条指令的回执（加成员要加在最后：调用处按声明顺序传参）
 }
 
+/// App 与隧道扩展共用的容器目录。
+///
+/// 我们本来用的是 `group.cc.bgb.tsuxray`，但自签证书的描述文件里往往**没有**这个组
+/// （签名商只给几个自己的「槽位组」）。那时 `containerURL(forSecurityApplicationGroupIdentifier:)`
+/// 直接返回 nil —— 于是 App 和扩展谁也读不到谁写的快照/指令，界面上的流量、速率、
+/// 延迟、日志全是空的，而隧道本身照样通。
+///
+/// 所以这里不再写死组名：先试我们自己的，再读**当前进程实际被授予的**
+/// `com.apple.security.application-groups`（描述文件里到底给了哪些组），
+/// 逐个试哪个能拿到容器，把可用的那个缓存下来。
+enum SharedDirectory {
+    /// 我们自己声明的组，优先用它（TrollStore / 正常签名时它是在的）
+    static let preferred = "group.cc.bgb.tsuxray"
+
+    private static let lock = NSLock()
+    private static var cached: URL?
+    private static var probed = false
+
+    /// 当前进程被授予的 application-groups（读不到就返回空）
+    private static func entitledGroups() -> [String] {
+        var out: [String] = []
+        guard let task = SecTaskCreateFromSelf(nil) else { return out }
+        // SecTaskCopyValueForEntitlement 返回 CFTypeRef，可能是 NSArray
+        if let value = SecTaskCopyValueForEntitlement(
+            task, "com.apple.security.application-groups" as CFString, nil) as? [String] {
+            out = value
+        }
+        return out
+    }
+
+    /// 可用候选组：自己声明的 + 实际被授权的（去重，preferred 在最前）
+    private static func candidates() -> [String] {
+        var list = [preferred]
+        for g in entitledGroups() where !list.contains(g) { list.append(g) }
+        return list
+    }
+
+    /// 能用的容器目录；一个都没有就 nil（这时只能走消息通道）
+    static var url: URL? {
+        lock.lock(); defer { lock.unlock() }
+        if probed { return cached }
+        probed = true
+        for group in candidates() {
+            if let dir = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: group) {
+                cached = dir
+                return dir
+            }
+        }
+        return nil
+    }
+
+    /// 这次探测过哪些组、结果如何 —— 出问题时给用户看，省得又靠猜
+    static var diagnosis: String {
+        let groups = candidates()
+        if let dir = url {
+            return "共享目录：\(dir.lastPathComponent)（候选 \(groups.joined(separator: ", "))）"
+        }
+        return "没有可用的 App Group（候选：\(groups.isEmpty ? "无" : groups.joined(separator: ", "))）"
+    }
+
+    /// 让上面几个函数能写进文件（写失败不要静默）
+    @discardableResult
+    static func write(_ data: Data, to name: String) -> Bool {
+        guard let dir = url else { return false }
+        return (try? data.write(to: dir.appendingPathComponent(name), options: .atomic)) != nil
+    }
+
+    static func read(_ name: String) -> Data? {
+        guard let dir = url else { return nil }
+        return try? Data(contentsOf: dir.appendingPathComponent(name))
+    }
+
+    static func path(_ name: String) -> String? {
+        url?.appendingPathComponent(name).path
+    }
+}
+
 enum MirrorStore {
-    static let groupID = "group.cc.bgb.tsuxray"
+    static let groupID = SharedDirectory.preferred
 
     static var fileURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?
-            .appendingPathComponent("tunnel-mirror.json")
+        SharedDirectory.url?.appendingPathComponent("tunnel-mirror.json")
     }
 
     static func write(_ mirror: Mirror) {
@@ -77,8 +155,7 @@ struct Command: Codable {
 
 enum CommandStore {
     static var fileURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: MirrorStore.groupID)?
-            .appendingPathComponent("tunnel-command.json")
+        SharedDirectory.url?.appendingPathComponent("tunnel-command.json")
     }
 
     /// Darwin 通知名：App 写完指令立刻通知扩展，不用等它 2 秒一次的轮询

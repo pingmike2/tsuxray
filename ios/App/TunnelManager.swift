@@ -373,7 +373,7 @@ final class TunnelManager: ObservableObject {
                 if !mirror.logs.isEmpty { appendLog(mirror.logs) }
                 take(reply: mirror.reply)
             } else {
-                channel = "拿不到隧道状态（消息和快照都没有）"
+                channel = "拿不到隧道状态（消息和快照都没有）· \(SharedDirectory.diagnosis)"
             }
         } else if activeMode == "xray" {
             await measureTunnelDelay()
@@ -403,8 +403,7 @@ final class TunnelManager: ObservableObject {
 
     /// 扩展写了崩溃信号就取走（取走后删除，避免下次重复报）
     private static func takeCrashReport() -> String? {
-        guard let dir = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+        guard let dir = SharedDirectory.url,
               let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-crash.txt"),
                                      encoding: .utf8),
               !text.isEmpty
@@ -415,8 +414,7 @@ final class TunnelManager: ObservableObject {
 
     /// 核心自己打的日志（落盘的，进程被杀也留得下）
     private static func takeCoreLog() -> String? {
-        guard let dir = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+        guard let dir = SharedDirectory.url,
               let text = try? String(contentsOf: dir.appendingPathComponent("core-log.txt"),
                                      encoding: .utf8),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -426,8 +424,7 @@ final class TunnelManager: ObservableObject {
 
     /// 扩展一步一行的痕迹（崩溃/被系统杀掉也留得下，比快照可靠）
     private static func takeTrace() -> String? {
-        guard let dir = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+        guard let dir = SharedDirectory.url,
               let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-trace.txt"),
                                      encoding: .utf8),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -438,8 +435,7 @@ final class TunnelManager: ObservableObject {
 
     /// 扩展 stderr（Go 的 panic/fatal error 落在这里）
     private static func takeStderr() -> String? {
-        guard let dir = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: MirrorStore.groupID),
+        guard let dir = SharedDirectory.url,
               let text = try? String(contentsOf: dir.appendingPathComponent("tunnel-stderr.txt"),
                                      encoding: .utf8),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
