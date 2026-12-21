@@ -1,5 +1,4 @@
 import Foundation
-import Security
 
 /// 扩展与 App 之间不变的东西：VPN 配置里放什么键、问什么、答什么。
 enum Shared {
@@ -65,14 +64,17 @@ enum SharedDirectory {
     private static var cached: URL?
     private static var probed = false
 
-    /// 当前进程被授予的 application-groups（读不到就返回空）
+    /// 当前进程被授予的 application-groups（读不到就返回空）。
+    /// 读的是 Security 的私有 API，头文件不在 SDK 里，所以绕道 Shared.h 的 C 桥
+    /// （见 Shared/entitlements.c）。
     private static func entitledGroups() -> [String] {
+        guard let raw = tsx_entitled_groups() else { return [] }
+        defer { tsx_free_groups(raw) }
         var out: [String] = []
-        guard let task = SecTaskCreateFromSelf(nil) else { return out }
-        // SecTaskCopyValueForEntitlement 返回 CFTypeRef，可能是 NSArray
-        if let value = SecTaskCopyValueForEntitlement(
-            task, "com.apple.security.application-groups" as CFString, nil) as? [String] {
-            out = value
+        var i = 0
+        while let name = raw[i] {
+            out.append(String(cString: name))
+            i += 1
         }
         return out
     }
