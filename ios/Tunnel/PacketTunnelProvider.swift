@@ -608,9 +608,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         beat()
     }
 
+    private var beatCount = 0
+
     private func beat() {
         let seconds = Int(Date().timeIntervalSince(phaseAt))
-        // 心跳也进 trace：每秒一行「阶段 + 可用内存 + 真实足迹」，
+        beatCount += 1
+        // 每 30 秒把 Go 已经释放但还攥着的页还给系统：扩展是按足迹（不是堆）
+        // 被 jetsam 杀的，光设 GOMEMLIMIT 不够。
+        if beatCount % 30 == 0 && mode == "tsubasa" { TsuxrayReleaseMemory() }
+        // 心跳只进 trace（一行追加，很轻）：每秒一行「阶段 + 可用内存 + 真实足迹」，
         // 进程被系统按内存上限杀掉时，这是最后留下的证据。
         tsx_trace(tracePath, "beat「\(phase)」\(seconds)s 可用\(tsx_available_memory() / 1048576)MB 足迹\(tsx_footprint() / 1048576)MB")
         if mode == "tsubasa" {
@@ -620,11 +626,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 if coreLog.count > 3000 { coreLog = String(coreLog.suffix(3000)) }
             }
         }
-        MirrorStore.write(Mirror(
-            mode: mode, time: Date(), running: false, coreError: "",
-            statusBody: "",
-            logs: "阶段「\(phase)」已 \(seconds) 秒 可用 \(tsx_available_memory() / 1048576)MB / 实际足迹 \(tsx_footprint() / 1048576)MB\n\(coreLog)",
-            messages: 0, reads: 0, writes: 0, reply: nil))
+        // 这里以前每秒还写一次 Mirror 快照。那有多重害处：
+        //  1) 每秒一次 .atomic 写（临时文件 + rename）：扩展就这么点内存额度，
+        //     持续写盘和分配是「过一会儿就被系统杀掉」的来源；
+        //  2) 它写的 running=false、statusBody="" 会把 mirror() 写的真快照盖掉，
+        //     App 每 2 秒读一次，有一半概率读到「核心没在跑」，流量就时有时无。
+        // 快照交给 watchCore 里每 2 秒一次的 mirror() 写（它带真的 running/statusBody）。
     }
 
     private func startHeartbeat() {

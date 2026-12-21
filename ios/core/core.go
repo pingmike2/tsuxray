@@ -57,6 +57,15 @@ type PacketFlow interface {
 // stops a packet tunnel extension at about 50 MB.
 func SetMemoryLimit(megabytes int) { yam.SetMemoryLimit(megabytes) }
 
+// ReleaseMemory hands back to the system the pages Go has freed but is still
+// holding. SetMemoryLimit only makes the collector run earlier: the runtime
+// keeps the arenas it got, and a packet tunnel extension is killed by jetsam
+// on the footprint, not on the heap. Called every half minute while running.
+func ReleaseMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
+}
+
 // DeriveTsubasaKeys derives the keys of the passwords in config. It takes
 // 64 MiB, more than the extension may use, so the application does it and
 // hands the result to the extension.
