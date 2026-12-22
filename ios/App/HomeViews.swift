@@ -172,14 +172,48 @@ struct HomeView: View {
                     }
                 }
 
+                if laneNames.isEmpty == false {
+                    Section(header: Text("多路径")) {
+                        ForEach(laneNames, id: \.self) { name in
+                            let tag = tunnel.laneTags[name] ?? name
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(tunnel.laneProblem[name] == nil ? Color.green : Color.orange)
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(laneTitle(name))
+                                        .font(.footnote)
+                                    Text("↑ \(bytes(tunnel.laneUp[name] ?? 0))  ↓ \(bytes(tunnel.laneDown[name] ?? 0))"
+                                         + " · 连接 \(tunnel.laneConnections[name] ?? 0)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text((tunnel.laneRtt[name] ?? 0) > 0 ? "\(tunnel.laneRtt[name] ?? 0) ms" : "—")
+                                        .font(.system(.caption, design: .monospaced))
+                                    Text(tag).font(.caption2).foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section {
                     Button("日志") { showLog = true }
-                    let recent = tunnel.log.suffix(3)
+                    let recent = tunnel.log.suffix(40)
                     if !recent.isEmpty {
-                        Text(recent.joined(separator: "\n"))
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
-                            .lineLimit(4)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 1) {
+                                ForEach(Array(recent.enumerated()), id: \.offset) { pair in
+                                    Text(pair.element)
+                                        .font(.system(.caption, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 140)
                     }
                 }
             }
@@ -221,6 +255,16 @@ struct HomeView: View {
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
     }
 
+    /// 轨道名（g1…），按隧道里的名字排序，和 /status 的 lanes 对应
+    private var laneNames: [String] {
+        Set(tunnel.laneRtt.keys).union(Set(tunnel.laneConnections.keys)).sorted()
+    }
+
+    private func laneTitle(_ name: String) -> String {
+        for (group, tag) in tunnel.laneTags where tag == name { return "\(name) · \(group)" }
+        return name
+    }
+
     private func rate(_ value: Int64) -> String { bytes(value) }
 
     private func bytes(_ value: Int64) -> String {
@@ -241,8 +285,16 @@ struct LogView: View {
 
     var body: some View {
         NavigationView {
-            List(tunnel.log, id: \.self) { line in
-                Text(line).font(.system(.caption, design: .monospaced))
+            ScrollViewReader { proxy in
+                List(tunnel.log, id: \.self) { line in
+                    Text(line).font(.system(.caption, design: .monospaced))
+                }
+                .onChange(of: tunnel.log.count) { _ in
+                    if let last = tunnel.log.last { proxy.scrollTo(last, anchor: .bottom) }
+                }
+                .onAppear {
+                    if let last = tunnel.log.last { proxy.scrollTo(last, anchor: .bottom) }
+                }
             }
             .navigationTitle("日志")
             .toolbar {

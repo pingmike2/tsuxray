@@ -25,6 +25,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var laneRtt: [String: Int64] = [:]
     @Published private(set) var laneProblem: [String: String] = [:]
     @Published private(set) var laneConnections: [String: Int] = [:]
+    @Published private(set) var laneUp: [String: Int64] = [:]       // 轨道名 → 这条轨道走了多少字节
+    @Published private(set) var laneDown: [String: Int64] = [:]     // （该轨道出口客户端自己的累计）
     @Published private(set) var laneTags: [String: String] = [:]   // 分组名 → lane 名（g1…）
     @Published private(set) var nodeLatency: [UUID: Int64] = [:]   // 节点 id → 毫秒（0 = 不通）
     @Published private(set) var speedUp: Int64 = 0                 // 字节/秒，按两次采样的差算
@@ -192,6 +194,8 @@ final class TunnelManager: ObservableObject {
             laneRtt = [:]
             laneProblem = [:]
             laneConnections = [:]
+            laneUp = [:]
+            laneDown = [:]
         default:
             break
         }
@@ -239,6 +243,8 @@ final class TunnelManager: ObservableObject {
         laneRtt = [:]
         laneProblem = [:]
         laneConnections = [:]
+        laneUp = [:]
+        laneDown = [:]
         rttMs = 0
         minRttMs = 0
         btlbwMbps = 0
@@ -316,6 +322,11 @@ final class TunnelManager: ObservableObject {
     }
 
     func disconnect() {
+        // 手动断开是我们自己要停的：statusChanged 的 .disconnected 分支靠 connectStartedAt
+        // 来分辨「刚连上就掉了（要弹诊断）」，这里不清就会把整个轨迹/coreLog 拼成
+        // 几百字红字甩到界面上（用户点一次断开就中一次）。先清标记，再停隧道。
+        connectStartedAt = nil
+        problem = nil
         manager?.connection.stopVPNTunnel()
     }
 
@@ -409,7 +420,7 @@ final class TunnelManager: ObservableObject {
         for line in text.split(separator: "\n").map(String.init) where !known.contains(line) {
             log.append(line)
         }
-        if log.count > 400 { log.removeFirst(log.count - 400) }
+        if log.count > 200 { log.removeFirst(log.count - 200) }
     }
 
     /// 扩展写了崩溃信号就取走（取走后删除，避免下次重复报）
@@ -481,15 +492,21 @@ final class TunnelManager: ObservableObject {
         var rtt: [String: Int64] = [:]
         var problem: [String: String] = [:]
         var connections: [String: Int] = [:]
+        var up: [String: Int64] = [:]
+        var down: [String: Int64] = [:]
         for lane in (json["lanes"] as? [[String: Any]]) ?? [] {
             guard let name = lane["name"] as? String else { continue }
             if let value = lane["rtt_ms"] as? NSNumber { rtt[name] = value.int64Value }
             if let text = lane["problem"] as? String, !text.isEmpty { problem[name] = text }
             if let value = lane["connections"] as? NSNumber { connections[name] = value.intValue }
+            if let value = lane["up"] as? NSNumber { up[name] = value.int64Value }
+            if let value = lane["down"] as? NSNumber { down[name] = value.int64Value }
         }
         laneRtt = rtt
         laneProblem = problem
         laneConnections = connections
+        laneUp = up
+        laneDown = down
     }
 
     /// 普通节点模式没有 /status：经隧道要一次 204，量个大概延迟（每 4 秒最多一次）。

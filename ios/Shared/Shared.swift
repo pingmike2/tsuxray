@@ -11,7 +11,7 @@ enum Shared {
     static let assetsKey = "assets"        // geoip.dat / geosite.dat 所在目录
 
     /// 系统给扩展的内存上限约 50 MB，Go 运行时压在这里面。
-    static let memoryLimitMB = 32
+    static let memoryLimitMB = 24
 
     static let tunnelBundleID = "cc.bgb.tsuxray.tunnel"
 }

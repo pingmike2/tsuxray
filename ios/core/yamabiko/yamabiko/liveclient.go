@@ -504,6 +504,8 @@ type laneView struct {
 	RTTMS       int64   `json:"rtt_ms,omitempty"`   // that exit's round trip, as its session measures it
 	Loss        float64 `json:"loss"`               // and the loss its session sees (0 without FEC)
 	Connections int     `json:"connections"`        // carried by that exit's client, this lane's and others'
+	Up          uint64  `json:"up"`                 // this lane's exit client: application bytes sent into the tunnel
+	Down        uint64  `json:"down"`               // and come out of it (that session's lifetime)
 	Refused     uint64  `json:"refused"`            // packets refused while it was closed
 	Problem     string  `json:"problem,omitempty"`  // why its exit's client is not up
 	Starting    bool    `json:"starting,omitempty"` // a client for the exit it is set to is being brought up
@@ -545,6 +547,9 @@ func (l *liveClient) Lanes() []laneView {
 			st := x.r.t.Stats()
 			x.v.RTTMS, x.v.Loss = st.MinRTT.Milliseconds(), st.Loss
 			x.v.Connections = l.underWay(x.r)
+			// 这条轨道自己的出口客户端一共走了多少字节：界面上才看得出
+			// 「哪个轨道用了多少流量」，而不是只给一个连接数。
+			x.v.Up, x.v.Down = st.BytesUp, st.BytesDown
 		}
 		out = append(out, x.v)
 	}

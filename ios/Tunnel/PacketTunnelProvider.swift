@@ -615,7 +615,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         beatCount += 1
         // 每 30 秒把 Go 已经释放但还攥着的页还给系统：扩展是按足迹（不是堆）
         // 被 jetsam 杀的，光设 GOMEMLIMIT 不够。
-        if beatCount % 30 == 0 && mode == "tsubasa" { TsuxrayReleaseMemory() }
+        if beatCount % 15 == 0 && mode == "tsubasa" { TsuxrayReleaseMemory() }
         // 心跳只进 trace（一行追加，很轻）：每秒一行「阶段 + 可用内存 + 真实足迹」，
         // 进程被系统按内存上限杀掉时，这是最后留下的证据。
         tsx_trace(tracePath, "beat「\(phase)」\(seconds)s 可用\(tsx_available_memory() / 1048576)MB 足迹\(tsx_footprint() / 1048576)MB")
