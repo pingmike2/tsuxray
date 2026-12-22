@@ -31,6 +31,7 @@ func Trace(text string) {
 	if path == "" {
 		return
 	}
+	if st,err:=os.Stat(path); err==nil && st.Size()>512*1024 { os.Rename(path, path+".1") }
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
 	if err != nil {
 		return

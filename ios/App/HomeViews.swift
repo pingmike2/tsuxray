@@ -156,7 +156,7 @@ struct HomeView: View {
                         Text("「全局直连」不连 VPN，流量直接走本地网络。")
                             .font(.caption).foregroundColor(.secondary)
                     }
-                    if let problem = tunnel.problem {
+                    if tunnel.connected, let problem = tunnel.problem {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
                     if let notice = tunnel.switchNotice {
@@ -172,48 +172,15 @@ struct HomeView: View {
                     }
                 }
 
-                if laneNames.isEmpty == false {
-                    Section(header: Text("多路径")) {
-                        ForEach(laneNames, id: \.self) { name in
-                            let tag = tunnel.laneTags[name] ?? name
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(tunnel.laneProblem[name] == nil ? Color.green : Color.orange)
-                                    .frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(laneTitle(name))
-                                        .font(.footnote)
-                                    Text("↑ \(bytes(tunnel.laneUp[name] ?? 0))  ↓ \(bytes(tunnel.laneDown[name] ?? 0))"
-                                         + " · 连接 \(tunnel.laneConnections[name] ?? 0)")
-                                        .font(.system(.caption2, design: .monospaced))
-                                        .foregroundColor(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text((tunnel.laneRtt[name] ?? 0) > 0 ? "\(tunnel.laneRtt[name] ?? 0) ms" : "—")
-                                        .font(.system(.caption, design: .monospaced))
-                                    Text(tag).font(.caption2).foregroundColor(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
+                Section("多路径") { ForEach(Array(tunnel.paths.enumerated()), id: \.offset) { i, p in let sent=(p["sent"] as? NSNumber)?.doubleValue ?? 0; let recv=(p["received"] as? NSNumber)?.doubleValue ?? 0; let total=max(1,tunnel.paths.reduce(0.0){$0+(($1["sent"] as? NSNumber)?.doubleValue ?? 0)+(($1["received"] as? NSNumber)?.doubleValue ?? 0)}); HStack { Text("\(i+1)"); Circle().fill((p["active"] as? Bool)==true ? Color.green : Color.gray).frame(width:8,height:8); Text((p["active"] as? Bool)==true ? "活跃" : "待命"); ProgressView(value:(sent+recv)/total).tint(.green).frame(maxWidth:.infinity); Text("\((p["rtt_ms"] as? NSNumber)?.intValue ?? 0) ms"); Spacer(); Text(String(format:"%.0f|%.0f",(sent+recv)/total*100,((p["loss"] as? NSNumber)?.doubleValue ?? 0)*100)) } } }
                 Section {
                     Button("日志") { showLog = true }
-                    let recent = tunnel.log.suffix(40)
+                    let recent = tunnel.log.suffix(3)
                     if !recent.isEmpty {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 1) {
-                                ForEach(Array(recent.enumerated()), id: \.offset) { pair in
-                                    Text(pair.element)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .foregroundColor(.secondary)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 140)
+                        Text(recent.joined(separator: "\n"))
+                            .font(.system(.caption, design: .monospaced))
+                            .foregroundColor(.secondary)
+                            .lineLimit(4)
                     }
                 }
             }
@@ -255,16 +222,6 @@ struct HomeView: View {
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
     }
 
-    /// 轨道名（g1…），按隧道里的名字排序，和 /status 的 lanes 对应
-    private var laneNames: [String] {
-        Set(tunnel.laneRtt.keys).union(Set(tunnel.laneConnections.keys)).sorted()
-    }
-
-    private func laneTitle(_ name: String) -> String {
-        for (group, tag) in tunnel.laneTags where tag == name { return "\(name) · \(group)" }
-        return name
-    }
-
     private func rate(_ value: Int64) -> String { bytes(value) }
 
     private func bytes(_ value: Int64) -> String {
@@ -285,16 +242,8 @@ struct LogView: View {
 
     var body: some View {
         NavigationView {
-            ScrollViewReader { proxy in
-                List(tunnel.log, id: \.self) { line in
-                    Text(line).font(.system(.caption, design: .monospaced))
-                }
-                .onChange(of: tunnel.log.count) { _ in
-                    if let last = tunnel.log.last { proxy.scrollTo(last, anchor: .bottom) }
-                }
-                .onAppear {
-                    if let last = tunnel.log.last { proxy.scrollTo(last, anchor: .bottom) }
-                }
+            List(tunnel.log, id: \.self) { line in
+                Text(line).font(.system(.caption, design: .monospaced))
             }
             .navigationTitle("日志")
             .toolbar {
@@ -456,15 +405,6 @@ struct NodeCard: View {
                     .font(.headline)
                     .foregroundColor(.primary)
                     .lineLimit(1)
-                Text("\(node.typeLabel) · \(node.endpoint)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                if node.isTsubasa {
-                    Text(node.coreSummary)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
             }
             Spacer(minLength: 8)
 
@@ -473,26 +413,19 @@ struct NodeCard: View {
                     Text(latencyText)
                         .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                         .foregroundColor(latencyColor)
-                    Text(isActive ? "当前" : "")
+                    Text("")
                         .font(.caption2)
                         .foregroundColor(.accentColor)
                 } else {
-                    Text(isActive ? "当前" : "未测速")
+                    Text(isActive ? "" : "未测速")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(.secondarySystemGroupedBackground))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(isActive ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                )
-        )
+        .padding(.vertical, 4)
+
     }
 }
 

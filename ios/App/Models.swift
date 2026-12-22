@@ -744,6 +744,7 @@ extension Node {
             let value = via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via
             query.append("via=\(value)")
         }
+        query.append("paths=\(paths)")
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
         return "tsubasa://\(credential)@\(endpoint)"
             + (query.isEmpty ? "" : "?" + query.joined(separator: "&")) + "#\(hash)"

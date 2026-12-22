@@ -180,7 +180,6 @@ struct NodeEditorView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
-    @EnvironmentObject var tunnel: TunnelManager
 
     var body: some View {
         NavigationView {
@@ -195,6 +194,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
 
+                Section(header: Text("多路径并发")) { Stepper("paths: \(state.activeNode?.paths ?? 4)", value: Binding(get:{state.activeNode?.paths ?? 4}, set:{v in if let id=state.activeNodeID, let i=state.nodes.firstIndex(where:{$0.id==id}){state.nodes[i].paths=v}}), in: 1...16) }
                 Section(header: Text("IPv6")) {
                     Picker("IPv6", selection: $state.settings.ipv6Mode) {
                         ForEach(0..<Settings.ipv6Modes.count, id: \.self) {
@@ -228,33 +228,6 @@ struct SettingsView: View {
                         .keyboardType(.decimalPad)
                 }
 
-                Section(header: Text("共享目录（自签证书排查）")) {
-                    if tunnel.paths.isEmpty {
-                        Text("一个 App Group 都没有").foregroundColor(.secondary)
-                    }
-                    ForEach(Array(tunnel.paths.enumerated()), id: \.offset) { pair in
-                        let row = pair.element
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(row["group"] as? String ?? "?")
-                                    .font(.footnote)
-                                Spacer()
-                                Text(pathStateText(row))
-                                    .font(.footnote)
-                                    .foregroundColor(.secondary)
-                            }
-                            if let c = row["container"] as? String {
-                                Text(c).font(.caption2).foregroundColor(.secondary)
-                            }
-                            if let f = row["files"] as? String, !f.isEmpty {
-                                Text(f).font(.caption2).foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                    Text(SharedDirectory.diagnosis)
-                        .font(.caption).foregroundColor(.secondary)
-                }
-
                 Section(header: Text("关于")) {
                     HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuxrayTsubasaVersion())") }
                     HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuxrayXrayVersion())") }
@@ -263,12 +236,6 @@ struct SettingsView: View {
             .navigationTitle("设置")
         }
         .navigationViewStyle(.stack)
-        .onAppear { tunnel.refreshPaths() }
-    }
-
-    private func pathStateText(_ row: [String: Any]) -> String {
-        guard row["available"] as? Bool ?? false else { return "打不开" }
-        return (row["selected"] as? Bool ?? false) ? "在用" : "可用"
     }
 
     /// 规则行数 + 在线规则数，给入口一个概览
