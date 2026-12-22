@@ -229,6 +229,12 @@ struct SettingsView: View {
                         .keyboardType(.decimalPad)
                 }
 
+                Section(header: Text("分流诊断")) {
+                    NavigationLink("看域名走了哪条路（抖音/短剧慢先查这里）") {
+                        DiagnosticsView()
+                    }
+                }
+
                 Section(header: Text("共享目录（自签证书排查）")) {
                     if tunnel.sharedGroups.isEmpty {
                         Text("一个 App Group 都没有").foregroundColor(.secondary)

@@ -368,6 +368,11 @@ final class TunnelManager: ObservableObject {
         return try? JSONDecoder().decode(TunnelAnswer.self, from: data)
     }
 
+    /// 给分流诊断页用：原样问核心控制面（GET /names、/names/try?name=…）。
+    func controlPublic(_ method: String, _ target: String) async -> TunnelAnswer? {
+        await control(method, target)
+    }
+
     func refresh() async {
         if activeMode.isEmpty { adoptMode() }
         if activeMode == "tsubasa" {

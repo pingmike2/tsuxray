@@ -120,6 +120,24 @@ enum ConfigBuilder {
         return (ordered, names)
     }
 
+    /// 「国内直连」模式下自动补的直连域名（视频/短剧为主）。
+    /// 依据官方 docs/routing.md：名字探针看的是答案是否落在 cn 注册网段里，
+    /// 而国内视频 CDN 大量用注册在海外的段（阿里 CDN 163.181/16、155.102/16、
+    /// 8.25/16，字节 8.45.176/24 等）→ 被判 foreign 走隧道。给站点写一条
+    /// suffix 直连即可：核心用国内解析器问它，并把答案地址挂到隧道外。
+    static let builtinDirectSuffixes: [String] = [
+        // 抖音 / 字节系视频
+        "douyin.com", "douyinvod.com", "douyincdn.com", "douyinstatic.com",
+        "douyinpic.com", "douyinliving.com", "iesdouyin.com", "amemv.com",
+        "snssdk.com", "byteimg.com", "bytecdntp.com", "bytetos.com",
+        "ixigua.com", "toutiao.com", "toutiaoimg.com",
+        // 快手
+        "kuaishou.com", "yximgs.com", "kwimgs.com", "gifshow.com", "kuaishouzt.com",
+        // 长视频
+        "bilibili.com", "hdslb.com", "bilivideo.com",
+        "iqiyi.com", "iqiyipic.com", "youku.com", "ykimg.com", "mgtv.com",
+    ]
+
     /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
     /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
     static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
@@ -175,12 +193,26 @@ enum ConfigBuilder {
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
         // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
         out += "split = \"client\"\n"
-        let goLines = rules.compactMap { rule -> String? in
+        var goLines = rules.compactMap { rule -> String? in
             if rule.groupName != nil {
                 // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。
                 return rule.yamabikoLine(lane: lanes[rule.groupName ?? ""] ?? "proxy")
             }
             return rule.yamabikoLine(lane: nil)
+        }
+        // 国内直连模式：补上国内视频/短剧服务的直连规则。
+        // 官方 docs/routing.md：名字探针（names.auto）是拿「隧道里问出来的答案是否
+        // 落在 cn 网段表」来判国内外的，而抖音/字节的 CDN 地址大多注册在海外
+        // （阿里 CDN 163.181.0.0/16、155.102.0.0/16、8.25.0.0/16 等都不在表里），
+        // 一旦被判成 foreign 整条视频流就走隧道 → 刷抖音、短剧很慢。
+        // 文档给的办法就是「a site it gets wrong needs one rule」：写成 suffix 直连，
+        // 核心会用国内解析器解析它、把这些地址单独挂到隧道外。用户自己写过同站规则时不覆盖。
+        if settings.ruleMode == 0 {
+            let userValues = rules.map { ($0.value as NSString).lowercased() }
+            for suffix in builtinDirectSuffixes {
+                let covered = userValues.contains { $0 == suffix || $0.hasSuffix("." + suffix) }
+                if !covered { goLines.append("suffix,\(suffix),direct") }
+            }
         }
         if !goLines.isEmpty {
             let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
