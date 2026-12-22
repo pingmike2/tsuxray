@@ -107,7 +107,7 @@ struct Settings: Codable {
 
     static let ruleModes = ["国内直连", "全局代理", "全局直连"]
     static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许 (直连)",
-                            "隧道内 IPv6 (需 300.04 核心与服务端)"]
+                            "隧道内 IPv6"]
 
     init() {}
 

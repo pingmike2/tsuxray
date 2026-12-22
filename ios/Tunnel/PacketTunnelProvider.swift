@@ -117,11 +117,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // 换代重挂一次，平时 2 秒的巡检发现读包链断了也会补挂。
 
     override func sleep() async {
-        note("系统要休眠")
     }
 
     override func wake() {
-        note("系统唤醒")
         // fd 直喂之后读包在 Go 里，不用重新挂回调
     }
 
