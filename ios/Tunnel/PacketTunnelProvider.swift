@@ -300,21 +300,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     /// 配置里 nodes 那一行各个节点的服务器 IP（逗号分隔的 tsubasa://...@host:port）。
+    /// 从 "tsubasa://密码@HOST:端口?…" 这样一段里取出 HOST。
+    /// IPv6 字面量带方括号（[2603:…:c6d0]:15377），不能按第一个 ":" 截断——
+    /// 那样取出来的是 "2603"，当路由用等于没排除（v6 节点探测不到延迟就是这么来的）。
+    private func hostOf(_ piece: Substring) -> String {
+        if piece.hasPrefix("[") {
+            return piece.dropFirst().prefix { $0 != "]" }.description
+        }
+        let host = piece.prefix { $0 != ":" && $0 != "?" && $0 != "#" && $0 != "\"" && $0 != "]" }
+        return String(host)
+    }
+
     private func serverRoutes(in config: String) -> [String] {
         var out: [String] = []
         for line in config.split(separator: "\n") {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard text.hasPrefix("nodes") else { continue }
             for piece in text.split(separator: "@") {
-                let host = piece.prefix { $0 != ":" && $0 != "?" && $0 != "#" && $0 != "\"" && $0 != "]" }
-                let ip = String(host)
+                let ip = hostOf(piece)
                 if ip.isEmpty || ip.contains("://") { continue }
-                if ip.contains(".") || ip.contains(":") {
-                    // IPv6 字面量这里不放进排除表（结构不支持），只留 IPv4
-                    if !ip.contains(":") { out.append(ip + "/32") }
-                } else {
-                    out.append(ip + "/32")
-                }
+                // IPv6 字面量由 serverRoutesV6 处理
+                if !ip.contains(":") { out.append(ip + "/32") }
             }
         }
         return out
@@ -358,8 +364,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let text = line.trimmingCharacters(in: .whitespaces)
             guard text.hasPrefix("nodes") else { continue }
             for piece in text.split(separator: "@") {
-                let host = piece.prefix { $0 != ":" && $0 != "?" && $0 != "#" && $0 != "\"" && $0 != "]" && $0 != "[" }
-                let ip = String(host)
+                let ip = hostOf(piece)
                 if ip.isEmpty || ip.contains("://") { continue }
                 if ip.contains(":") {
                     out.append(NEIPv6Route(destinationAddress: ip, networkPrefixLength: 128))
