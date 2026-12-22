@@ -21,7 +21,7 @@ import (
 
 // liveClient is the tunnel the rest of yamabiko talks to: the clients that
 // carry it, one for each exit or node in use, on their ports of the shared
-// device (relay.TunMux), and which of them has each new connection.
+// device (tunMux), and which of them has each new connection.
 //
 // A lane is a name for a choice of exit. There is always one, the default
 // lane, set to the exit in use (the config's active); the config's [lanes]
@@ -43,12 +43,12 @@ import (
 // lane where the exit matters.
 type liveClient struct {
 	ctx   context.Context
-	mux   *relay.TunMux
+	mux   *tunMux
 	names []string // the exits or the nodes, in the config's order
 	nodes bool     // names are nodes: each its own password and transport
 	// build makes the client for a name on a port; offset is the index in
 	// names its server 0 is (exits go in rotated order).
-	build func(name string, port *relay.TunPort) (t relay.Transport, offset int, err error)
+	build func(name string, port *tunPort) (t relay.Transport, offset int, err error)
 	// With lanes in the config: routing says which lane a packet read from
 	// the device, or a destination, goes by, and moved is told that a lane
 	// has another client.
@@ -69,7 +69,7 @@ const defaultLane = ""
 
 type liveRun struct {
 	t      relay.Transport
-	port   *relay.TunPort
+	port   *tunPort
 	cancel context.CancelFunc
 	name   string
 	offset int
@@ -118,7 +118,7 @@ var (
 	liveRetryMax     = 30 * time.Second // between tries to bring up a client that fails at once
 )
 
-func newLiveClient(ctx context.Context, mux *relay.TunMux, names []string, nodes bool, first relay.Transport, port *relay.TunPort, cancel context.CancelFunc, firstName string) *liveClient {
+func newLiveClient(ctx context.Context, mux *tunMux, names []string, nodes bool, first relay.Transport, port *tunPort, cancel context.CancelFunc, firstName string) *liveClient {
 	return &liveClient{ctx: ctx, mux: mux, names: names, nodes: nodes,
 		want:     map[string]string{defaultLane: firstName},
 		at:       map[string]*liveRun{defaultLane: {t: first, port: port, cancel: cancel, name: firstName, offset: max(0, slices.Index(names, firstName)), since: time.Now()}},
@@ -457,10 +457,10 @@ func (l *liveClient) underWay(r *liveRun) int {
 	return n
 }
 
-// place is the mux's placer (relay.TunPlacer): a packet of a lane goes to
+// place is the mux's placer (tunPlacer): a packet of a lane goes to
 // that lane's client, or nowhere while the lane is closed; the rest are the
 // default lane's, which the mux has already.
-func (l *liveClient) place(pkt []byte) (*relay.TunPort, bool) {
+func (l *liveClient) place(pkt []byte) (*tunPort, bool) {
 	routing := l.routing.Load()
 	if routing == nil {
 		return nil, false

@@ -52,7 +52,8 @@ type cfgFields struct {
 	Tun         string         `json:"tun"`
 	TunMTU      int            `json:"tun_mtu"`
 	MTU         int            `json:"mtu"`
-	MaxRate     string         `json:"max_rate"` // the uplink's speed, as 30M: what the streams yamabiko sends keep under
+	MaxRate     string         `json:"max_rate"`    // the uplink's speed, as 30M: what the streams yamabiko sends keep under
+	ConnWindow  string         `json:"conn_window"` // as 32M: how far downloads run ahead of what is read, all together
 	Transport   string         `json:"transport"`
 	TCPSNI      string         `json:"tcp_sni"`
 	TCPInsecure bool           `json:"tcp_insecure"`
@@ -72,7 +73,6 @@ type cfgFields struct {
 	FECTarget   float64        `json:"fec_target"` // 0: unset, the relay default applies
 	FECHARQ     bool           `json:"fec_harq"`
 	CCEnabled   bool           `json:"cc_enabled"`
-	CCCompete   bool           `json:"cc_compete"`
 	ObfsEnabled bool           `json:"obfs_enabled"`
 	ObfsPrefix  string         `json:"obfs_prefix"`
 	Look        string         `json:"look"`      // "none", "quic" or "tls"
@@ -95,6 +95,8 @@ type cfgFields struct {
 	Control      string `json:"control"`
 	Metrics      string `json:"metrics"`
 	Reorder      bool   `json:"reorder"`
+	ReorderHold  string `json:"reorder_hold"`  // as 40ms: how long a missing datagram is waited for
+	ReorderDepth int    `json:"reorder_depth"` // how many datagrams ahead of a missing one are held
 	Paths        int    `json:"paths"`
 	// Per-app routing (model B). AppsEnabled turns the per-flow router on;
 	// AppsSmartDNS is the overseas resolver smart-bucket DNS is steered to. The
@@ -173,6 +175,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		TunMTU:         tunMTU(d),
 		MTU:            d.Int("mtu", 1452),
 		MaxRate:        d.Str("max-rate", ""),
+		ConnWindow:     d.Str("conn-window", ""),
 		Transport:      d.Str("transport", "udp"),
 		TCPSNI:         d.Str("tcp-sni", ""),
 		TCPInsecure:    d.Bool("tcp-insecure", false),
@@ -192,7 +195,6 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		FECTarget:      d.Float("fec.target", 0),
 		FECHARQ:        d.Bool("fec.harq", true),
 		CCEnabled:      d.Bool("cc.enabled", false),
-		CCCompete:      d.Bool("cc.compete", false),
 		ObfsEnabled:    d.Bool("obfs.enabled", false),
 		ObfsPrefix:     d.Str("obfs.prefix", "none"),
 		Look:           lookField(d),
@@ -207,6 +209,8 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		Control:        d.Str("control", ""),
 		Metrics:        d.Str("metrics", ""),
 		Reorder:        d.Bool("reorder", true),
+		ReorderHold:    d.Str("reorder-hold", ""),
+		ReorderDepth:   d.Int("reorder-depth", 0),
 		Paths:          d.Int("paths", 1),
 		AppsEnabled:    d.Bool("apps.enabled", false),
 		AppsSmartDNS:   d.Str("apps.smart-dns", "1.1.1.1"),
@@ -357,6 +361,9 @@ func composeTOML(f cfgFields, password string) string {
 	if r := strings.TrimSpace(f.MaxRate); r != "" {
 		fmt.Fprintf(&b, "max-rate = %s\n", q(r))
 	}
+	if w := strings.TrimSpace(f.ConnWindow); w != "" {
+		fmt.Fprintf(&b, "conn-window = %s\n", q(w))
+	}
 	tp := strings.TrimSpace(f.Transport)
 	if tp == "" {
 		tp = "udp"
@@ -385,6 +392,12 @@ func composeTOML(f cfgFields, password string) string {
 	fmt.Fprintf(&b, "calibrate = %v\n", f.Calibrate)
 	fmt.Fprintf(&b, "pmtu      = %v\n", f.PMTU)
 	fmt.Fprintf(&b, "reorder   = %v\n", f.Reorder)
+	if h := strings.TrimSpace(f.ReorderHold); h != "" {
+		fmt.Fprintf(&b, "reorder-hold = %s\n", q(h))
+	}
+	if f.ReorderDepth > 0 {
+		fmt.Fprintf(&b, "reorder-depth = %d\n", f.ReorderDepth)
+	}
 	if f.Paths > 1 {
 		fmt.Fprintf(&b, "paths     = %d\n", f.Paths)
 	}
@@ -414,7 +427,7 @@ func composeTOML(f cfgFields, password string) string {
 		fmt.Fprintf(&b, "target = %v\n", f.FECTarget)
 	}
 	fmt.Fprintf(&b, "harq = %v\n", f.FECHARQ) // on unless turned off, so an off must be written out
-	fmt.Fprintf(&b, "\n[cc]\nenabled = %v\ncompete = %v\n", f.CCEnabled, f.CCCompete)
+	fmt.Fprintf(&b, "\n[cc]\nenabled = %v\n", f.CCEnabled)
 	fmt.Fprintf(&b, "\n[obfs]\nenabled = %v\nprefix = %s\n", f.ObfsEnabled, q(f.ObfsPrefix))
 	fmt.Fprintf(&b, "\n[route]\n")
 	if home := strings.ToLower(strings.TrimSpace(f.Domestic)); home != "" { // left out, it is the default

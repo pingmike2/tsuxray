@@ -45,7 +45,7 @@ type movingParts struct {
 // newMovingTunnel wraps the first client so that the run can move: between
 // the exits (one password and transport), or between the nodes (each its
 // own), as the config has them.
-func newMovingTunnel(ctx context.Context, mux *relay.TunMux, first relay.Transport, port *relay.TunPort, cancel context.CancelFunc, p movingParts) *liveClient {
+func newMovingTunnel(ctx context.Context, mux *tunMux, first relay.Transport, port *tunPort, cancel context.CancelFunc, p movingParts) *liveClient {
 	names := slices.Clone(p.exitNames)
 	if p.haveNode {
 		names = names[:0]
@@ -97,7 +97,7 @@ func newMovingTunnel(ctx context.Context, mux *relay.TunMux, first relay.Transpo
 	}
 
 	if p.haveNode {
-		l.build = func(name string, port *relay.TunPort) (relay.Transport, int, error) {
+		l.build = func(name string, port *tunPort) (relay.Transport, int, error) {
 			nodes := p.nodes
 			if p.cfgPath != "" { // as the config says now: a subscription may have changed it
 				if d, err := conf.ParseFile(p.cfgPath); err == nil {
@@ -129,7 +129,7 @@ func newMovingTunnel(ctx context.Context, mux *relay.TunMux, first relay.Transpo
 		}
 		return l
 	}
-	l.build = func(name string, port *relay.TunPort) (relay.Transport, int, error) {
+	l.build = func(name string, port *tunPort) (relay.Transport, int, error) {
 		i := slices.Index(p.exitNames, name)
 		if i < 0 || i >= len(p.addrs) {
 			return nil, 0, errUnknownTarget
@@ -153,7 +153,7 @@ func newMovingTunnel(ctx context.Context, mux *relay.TunMux, first relay.Transpo
 }
 
 // nodeClient is the client for a node at a resolved address.
-func nodeClient(nb nodeBuild, a *net.UDPAddr, port *relay.TunPort, insecure bool, keepalive time.Duration) relay.Transport {
+func nodeClient(nb nodeBuild, a *net.UDPAddr, port *tunPort, insecure bool, keepalive time.Duration) relay.Transport {
 	if nb.UseTCP {
 		var tlsConf *tls.Config
 		if nb.SNI != "" {
