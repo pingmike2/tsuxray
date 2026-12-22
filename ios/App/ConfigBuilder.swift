@@ -120,6 +120,13 @@ enum ConfigBuilder {
         return (ordered, names)
     }
 
+    /// 局域网/保留网段：不进隧道，直连本机所在的网络。
+    /// 来源是 Loon 的 LAN_SPLITTER 那类表 + 补一个链路本地段。
+    static let lanCIDRs: [String] = [
+        "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12",
+        "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15",
+    ]
+
     /// 「国内直连」模式下自动补的直连域名（视频/短剧为主）。
     /// 依据官方 docs/routing.md：名字探针看的是答案是否落在 cn 注册网段里，
     /// 而国内视频 CDN 大量用注册在海外的段（阿里 CDN 163.181/16、155.102/16、
@@ -188,6 +195,11 @@ enum ConfigBuilder {
         // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连关掉。
         // 之前为了排查内存被一律写成 none，等于强制全局，分流就没了。
         out += "china-direct = \(settings.ruleMode == 0 ? "true" : "false")\n"
+        // 局域网/保留网段不进隧道（官方 routing.md：route.direct 在任何系统上都有效，
+        // 而名单里写 cidr 只认 Windows/Linux）。这些段不在 cn 注册表里，不写就全被
+        // split=client 当成"其他"送进隧道：手机访问路由器/NAS/打印机全废。
+        // 169.254.0.0/16 是链路本地（DHCP 失败、Bonjour 那类），Loon 那份 LAN 表里没有。
+        out += "direct = [\"\(lanCIDRs.joined(separator: "\", \""))\"]\n"
         // 直连网段交给核心自己在用户态处理（split=client）：
         // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
@@ -330,6 +342,8 @@ enum ConfigBuilder {
         if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
         }
+        // 局域网直连，先于用户规则（否则 MATCH,PROXY 会把访问路由器的包也送走）
+        out.append(["type": "field", "ip": lanCIDRs, "outboundTag": "direct"])
 
         // 相邻、同目标、同类（域名 / IP）的规则合成一条：一条 5000 个 CIDR 的规则
         // 只有一次集合查找，5000 条一条一个 CIDR 的规则每条连接都要顺序扫 5000 次。
