@@ -1,0 +1,800 @@
+import Foundation
+
+// MARK: - 节点
+
+struct Node: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var type: String = "tsubasa"       // tsubasa / vless / vmess / trojan / ss / socks
+    var server: String = ""
+    var port: Int = 20000
+    var password: String = ""
+    var uuid: String = ""
+    var alterId: Int = 0
+    var method: String = "aes-128-gcm"
+    var username: String = ""
+    var security: String = ""          // "" / tls / reality
+    var sni: String = ""
+    var network: String = "tcp"        // tcp / ws / grpc
+    var path: String = ""
+    var host: String = ""
+    var flow: String = ""
+    var publicKey: String = ""
+    var shortId: String = ""
+    var fingerprint: String = ""
+    var params: [String: String] = [:] // 未知参数原样保留
+    // tsubasa 参数，每节点独立
+    var fec: Bool = true
+    // 默认关：链接没写 obfs= 就是没开。rc.3/300.04 的链接（带 look）都没有这个参数，
+    // 之前默认成"开"，服务端开的是 look，收到带混淆的握手就不认——连不上。
+    var obfs: Bool = false
+    var cc: Bool = false
+    var streams: Bool = true
+    var transport: String = "auto"     // auto / udp / tcp
+    var paths: Int = 4
+    // rc.3 / 300.04 服务端的参数（核心 300.04 起支持）
+    var look: String = ""              // "" / quic / tls：QUIC(TLS) 伪装；开着时 obfs 不生效
+    var via: String = ""               // 中转链密码：有它时 server 是第一跳中转
+    var hop: String = ""               // 端口跳跃间隔，如 10m（空=关）
+    var maxRate: String = ""           // 上行限速，如 30M（空=不限）
+
+    var isTsubasa: Bool { type == "tsubasa" }
+
+    /// tsubasa 节点用了哪套伪装：rc.3 / 300.04 的 look 优先，没开就是老版混淆
+    var coreSummary: String {
+        if !look.isEmpty, look != "none" {
+            return "伪装 look=\(look.uppercased())（QUIC 伪装）· \(transport == "tcp" ? "TCP" : "UDP")"
+                + (hop.isEmpty ? "" : " · 端口跳跃 \(hop)")
+                + (via.isEmpty ? "" : " · 中转")
+        }
+        return "FEC \(fec ? "开" : "关") · 混淆 \(obfs ? "开" : "关") · \(transport == "tcp" ? "TCP" : "UDP")"
+    }
+    var address: String {
+        let bare = server.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return bare
+    }
+    var endpoint: String {
+        address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)"
+    }
+    var title: String { name.isEmpty ? endpoint : name }
+    var typeLabel: String {
+        switch type {
+        case "tsubasa": return "tsubasa 隧道"
+        case "vless": return "VLESS"
+        case "vmess": return "VMess"
+        case "trojan": return "Trojan"
+        case "ss": return "Shadowsocks"
+        case "socks": return "SOCKS"
+        default: return type
+        }
+    }
+    /// 核心的 subscribe 会拒收的节点（一个坏节点会让整份配置被拒，所有节点都连不上）。
+    /// 返回原因；nil 表示这个节点能进 nodes 列表。
+    var tsubasaInvalidReason: String? {
+        guard isTsubasa else { return nil }
+        let lk = look == "none" ? "" : look
+        if !lk.isEmpty {
+            if sni.isEmpty { return "look 节点缺 sni（伪装域名）" }
+            if lk == "quic" && transport == "tcp" { return "look=quic 只能走 udp" }
+            if lk == "tls" && transport != "tcp" { return "look=tls 只能走 tcp" }
+        }
+        if !via.isEmpty && transport == "tcp" { return "via 中转只能走 udp" }
+        return nil
+    }
+
+    /// 节点改了以后，旧连接要重建
+    var fingerprintKey: String {
+        [type, endpoint, password, uuid, String(alterId), method, username, security, sni,
+         network, path, host, flow, publicKey, shortId, fingerprint,
+         String(fec), String(obfs), String(cc), String(streams), transport, String(paths),
+         look, via, hop, maxRate]
+            .joined(separator: "|")
+    }
+}
+
+// MARK: - 设置
+
+struct Settings: Codable {
+    var ruleMode: Int = 0        // 0 国内直连 / 1 全局代理 / 2 全局直连
+    var ipv6Mode: Int = 0        // 0 自动(逼回 IPv4) / 1 禁止 / 2 允许(直连) / 3 隧道内 IPv6(300.04)
+    var manualRules: String = "" // Clash 语法规则，每行一条
+    var dnsDirect: String = "https://223.5.5.5/dns-query"
+    var dnsProxy: String = "https://1.1.1.1/dns-query"
+    var fecTarget: String = "0.0005"
+    var logLevel: Int = 1        // 0 info / 1 warning / 2 error
+    var providers: [RuleProvider] = []   // Clash rule-providers
+
+    static let ruleModes = ["国内直连", "全局代理", "全局直连"]
+    static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许 (直连)",
+                            "隧道内 IPv6 (需 300.04 核心与服务端)"]
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, logLevel, providers
+    }
+
+    // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ruleMode = try c.decodeIfPresent(Int.self, forKey: .ruleMode) ?? 0
+        ipv6Mode = try c.decodeIfPresent(Int.self, forKey: .ipv6Mode) ?? 0
+        manualRules = try c.decodeIfPresent(String.self, forKey: .manualRules) ?? ""
+        dnsDirect = try c.decodeIfPresent(String.self, forKey: .dnsDirect) ?? "https://223.5.5.5/dns-query"
+        dnsProxy = try c.decodeIfPresent(String.self, forKey: .dnsProxy) ?? "https://1.1.1.1/dns-query"
+        fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
+        logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
+        providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
+    }
+}
+
+// MARK: - 手动分流规则（Clash 语法）
+
+enum RuleKind: String {
+    case domain, suffix, keyword, cidr, geoip, geosite, match, ruleSet
+}
+
+/// Clash 的节点分组（策略组）：规则里写组名，就按组里选中的节点走。
+struct NodeGroup: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var nodeIDs: [UUID] = []
+    var selectedNodeID: UUID?
+
+    /// 组里真正用的节点：选中的那个；没选或选中的已经删掉就用第一个还在的成员。
+    func selectedNode(in nodes: [Node]) -> Node? {
+        let members = nodes.filter { nodeIDs.contains($0.id) }
+        if let selectedNodeID, let hit = members.first(where: { $0.id == selectedNodeID }) {
+            return hit
+        }
+        return members.first
+    }
+}
+
+struct ManualRule: Hashable {
+    var kind: RuleKind
+    var value: String
+    var action: String     // direct / proxy / block
+    var noResolve: Bool = false
+    var expanded: Bool = false   // 来自 RULE-SET 展开的规则（不放进 DNS 的域名表）
+
+    /// yamabiko 的 [route] rules 行。它的适配器模式（iOS）里：
+    /// 地址规则只能 direct（proxy/block 的 cidr 会直接启动失败），
+    /// 域名规则三档都行；GEOIP / GEOSITE / MATCH 它不认识。
+    /// lane 给出时用它代替第三栏（分组走 yamabiko 的 [lanes]）。
+    func yamabikoLine(lane: String? = nil) -> String? {
+        let way = lane ?? action
+        switch kind {
+        case .domain: return "domain,\(value),\(way)"
+        case .suffix: return "suffix,\(value),\(way)"
+        case .keyword: return "keyword,\(value),\(way)"
+        case .cidr:
+            // 适配器模式下核心只吃 IPv4 直连网段（"::/127" 会报 not an IPv4 prefix），
+            // IPv6 由 route.ipv6 统一处理；GEOIP/CNCIDR 规则集里带的 v6 段直接跳过。
+            if value.contains(":") { return nil }
+            return way == "direct" ? "cidr,\(value),direct" : nil
+        default: return nil
+        }
+    }
+
+    var yamabikoLine: String? { yamabikoLine(lane: nil) }
+
+    /// 规则里写的分组名（action 是 group:<名字> 时）
+    var groupName: String? {
+        action.hasPrefix("group:") ? String(action.dropFirst(6)) : nil
+    }
+
+    /// Xray 的 domain 匹配串（domain/full/keyword/geosite）
+    var xrayDomain: String? {
+        switch kind {
+        case .domain: return "full:\(value)"
+        case .suffix: return "domain:\(value)"
+        case .keyword: return "keyword:\(value)"
+        case .geosite: return "geosite:\(value)"
+        default: return nil
+        }
+    }
+
+    var label: String {
+        switch kind {
+        case .domain: return "DOMAIN,\(value) → \(action)"
+        case .suffix: return "DOMAIN-SUFFIX,\(value) → \(action)"
+        case .keyword: return "DOMAIN-KEYWORD,\(value) → \(action)"
+        case .cidr: return "IP-CIDR,\(value) → \(action)"
+        case .geoip: return "GEOIP,\(value) → \(action)"
+        case .geosite: return "GEOSITE,\(value) → \(action)"
+        case .match: return "MATCH → \(action)"
+        case .ruleSet: return "RULE-SET,\(value) → \(action)"
+        }
+    }
+}
+
+enum RuleParser {
+    static func action(_ text: String) -> String? {
+        switch text.uppercased() {
+        case "DIRECT", "直连": return "direct"
+        case "PROXY", "代理": return "proxy"
+        case "BLOCK", "REJECT", "拦截", "拒绝": return "block"
+        default: return nil
+        }
+    }
+
+    /// Clash 里规则最后一栏是策略：DIRECT / PROXY / REJECT，或者任意一个节点分组
+    /// 的名字（Proxy、"自动选择"、"🚀 节点选择" ……）。不是这三个词的一律当分组名，
+    /// 记成 group:<名字>；配置里那个组不存在时按 PROXY 走并给出提示。
+    static func groupAction(_ name: String) -> String { "group:" + name }
+
+    static func policy(_ text: String) -> String? {
+        if let known = action(text) { return known }
+        let name = text.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name.contains(",") { return nil }
+        return groupAction(name)
+    }
+
+    /// rule-provider 里 classical 的行：可能根本没有策略栏
+    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），
+    /// 策略由引用它的 RULE-SET 给。之前按普通规则解析会抛错、整行被静默丢掉——
+    /// 这就是「在线规则不生效」的原因。
+    static func parseClassical(_ line: String, action: String) -> ManualRule? {
+        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        guard let head = parts.first?.uppercased() else { return nil }
+        switch head {
+        case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: action, expanded: true)
+        case "IP-CIDR", "IP-CIDR6":
+            guard parts.count >= 2, isIPValue(parts[1]) else { return nil }
+            var value = parts[1]
+            if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
+            let noResolve = parts.dropFirst(2).contains { $0.uppercased().contains("NO-RESOLVE") }
+            return ManualRule(kind: .cidr, value: value, action: action,
+                              noResolve: noResolve, expanded: true)
+        case "GEOIP":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: action, expanded: true)
+        case "GEOSITE":
+            guard parts.count >= 2, !parts[1].isEmpty else { return nil }
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: action, expanded: true)
+        case "MATCH":
+            return ManualRule(kind: .match, value: "", action: action, expanded: true)
+        default:
+            return nil
+        }
+    }
+
+    static func isIPValue(_ value: String) -> Bool {
+        let v = value.contains("/") ? String(value.split(separator: "/")[0]) : value
+        var addr = in_addr()
+        if inet_pton(AF_INET, v, &addr) == 1 { return true }
+        var addr6 = in6_addr()
+        return inet_pton(AF_INET6, v, &addr6) == 1
+    }
+
+    private static func fail(_ number: Int, _ line: String, _ why: String = "格式不对") -> NSError {
+        NSError(domain: "TsuXray", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "第 \(number) 行\(why): \(line)",
+        ])
+    }
+
+    /// Clash 规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR / IP-CIDR6 /
+    /// GEOIP / GEOSITE / MATCH，动作 DIRECT / PROXY / REJECT，可带 no-resolve），
+    /// 也认旧写法 suffix,域名,direct、cidr,网段,block、direct 域名。
+    static func parse(_ text: String) throws -> [ManualRule] {
+        var out: [ManualRule] = []
+        var seen = Set<String>()
+        for (index, raw) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            let line = String(raw).trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
+            let rule = try parseLine(line, number: index + 1)
+            let key = "\(rule.kind.rawValue),\(rule.value),\(rule.action)"
+            if seen.insert(key).inserted { out.append(rule) }
+        }
+        return out
+    }
+
+    static func parseLine(_ line: String, number: Int) throws -> ManualRule {
+        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+        let head = parts.first?.uppercased() ?? ""
+
+        switch head {
+        case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: act)
+
+        case "IP-CIDR", "IP-CIDR6":
+            guard parts.count >= 3, let act = policy(parts[2]) else { throw fail(number, line) }
+            var value = parts[1]
+            guard isIPValue(value) else { throw fail(number, line, "的地址不对") }
+            if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
+            let noResolve = parts.count > 3 && parts[3].uppercased().contains("NO-RESOLVE")
+            return ManualRule(kind: .cidr, value: value, action: act, noResolve: noResolve)
+
+        case "GEOIP":
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: act)
+
+        case "GEOSITE":
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: act)
+
+        case "MATCH":
+            guard parts.count >= 2, let act = policy(parts[1]) else { throw fail(number, line) }
+            return ManualRule(kind: .match, value: "", action: act)
+
+        case "RULE-SET":
+            guard parts.count >= 3, let act = policy(parts[2]), !parts[1].isEmpty else {
+                throw fail(number, line)
+            }
+            return ManualRule(kind: .ruleSet, value: parts[1], action: act)
+
+        case "PROCESS-NAME", "PROCESS-PATH", "SRC-IP-CIDR", "SRC-PORT", "DST-PORT",
+             "AND", "OR", "NOT", "SUB-RULE", "IP-ASN", "SRC-GEOIP", "DST-GEOIP":
+            throw fail(number, line, "的规则项 \(head) 还没支持")
+
+        default:
+            break
+        }
+
+        // 旧写法：kind,value,action / action value / value action
+        var actionText: String?
+        var value: String?
+        if line.contains(",") {
+            if parts.count == 3 {
+                let kind = parts[0].lowercased()
+                if ["suffix", "domain", "full", "domain-suffix", "keyword", "domain-keyword",
+                    "cidr", "ip", "ip-cidr"].contains(kind) {
+                    value = parts[1]
+                    actionText = action(parts[2])
+                } else if let a = action(parts[0]) {
+                    actionText = a
+                    value = parts[1]
+                }
+            } else if parts.count == 2 {
+                actionText = action(parts[0]) ?? action(parts[1])
+                value = action(parts[0]) != nil ? parts[1] : parts[0]
+            }
+        } else {
+            let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+            if words.count == 2 {
+                actionText = action(words[0]) ?? action(words[1])
+                value = action(words[0]) != nil ? words[1] : words[0]
+            }
+        }
+        guard let actionText, let value, !value.isEmpty else { throw fail(number, line) }
+        if isIPValue(value) {
+            var cidr = value
+            if !cidr.contains("/") { cidr += cidr.contains(":") ? "/128" : "/32" }
+            return ManualRule(kind: .cidr, value: cidr, action: actionText)
+        }
+        return ManualRule(kind: .suffix, value: value.lowercased(), action: actionText)
+    }
+}
+
+// MARK: - Clash rule-providers（在线规则）
+
+struct RuleProvider: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String          // RULE-SET 里用的名字
+    var url: String
+    var behavior: String      // domain / ipcidr / classical
+    var entries: Int = 0      // 最近一次下载的条数
+    var updatedAt: Date?
+}
+
+/// 下载下来的规则内容存在 App 的 Documents/rule-providers/<name>.txt
+enum RuleProviderStore {
+    static var directory: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("rule-providers", isDirectory: true)
+    }
+
+    static func file(_ name: String) -> URL {
+        let safe = name.replacingOccurrences(of: "/", with: "_")
+        return directory.appendingPathComponent(safe + ".txt")
+    }
+
+    static func read(_ name: String) -> String {
+        (try? String(contentsOf: file(name), encoding: .utf8)) ?? ""
+    }
+
+    static func write(_ name: String, _ content: String) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try content.write(to: file(name), atomically: true, encoding: .utf8)
+    }
+
+    static func remove(_ name: String) {
+        try? FileManager.default.removeItem(at: file(name))
+    }
+
+    static func count(_ content: String) -> Int {
+        content.split(separator: "\n").filter { line in
+            let t = entryLine(String(line))
+            return t != nil
+        }.count
+    }
+
+    /// 把一行规则文件内容洗净：去掉 Clash yaml 的 `- ` 前缀和引号，
+    /// 跳过 payload:、空行与注释。
+    static func entryLine(_ raw: String) -> String? {
+        var line = raw.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        if line.lowercased().hasPrefix("payload:") { return nil }
+        if line.hasPrefix("- ") { line = String(line.dropFirst(2)) }
+        line = line.trimmingCharacters(in: CharacterSet(charactersIn: " '\"\t"))
+        if line.isEmpty || line.hasPrefix("#") { return nil }
+        return line
+    }
+}
+
+/// 把 RULE-SET 的行按 providers 展开成具体的规则。
+enum RuleExpander {
+    static let maxPerProvider = 8000
+    static let maxTotal = 20000
+
+    static func expand(_ input: [ManualRule], providers: [RuleProvider])
+        -> (rules: [ManualRule], warnings: [String])
+    {
+        var out: [ManualRule] = []
+        var warnings: [String] = []
+        for rule in input {
+            guard rule.kind == .ruleSet else { out.append(rule); continue }
+            guard let provider = providers.first(where: {
+                $0.name.caseInsensitiveCompare(rule.value) == .orderedSame
+            }) else {
+                warnings.append("RULE-SET \(rule.value): 没有这个在线规则")
+                continue
+            }
+            let content = RuleProviderStore.read(provider.name)
+            let lines = content.split(separator: "\n")
+                .compactMap { RuleProviderStore.entryLine(String($0)) }
+            if lines.isEmpty {
+                warnings.append("RULE-SET \(provider.name): 还没下载规则内容")
+                continue
+            }
+            if lines.count > maxPerProvider {
+                warnings.append("RULE-SET \(provider.name): \(lines.count) 条，超过上限 \(maxPerProvider) 条，已跳过")
+                continue
+            }
+            var added = 0
+            for line in lines {
+                if out.count >= maxTotal {
+                    warnings.append("规则总数超过 \(maxTotal) 条，后面的已忽略")
+                    break
+                }
+                guard let parsed = providerRule(line, behavior: provider.behavior, action: rule.action)
+                else { continue }
+                out.append(parsed)
+                added += 1
+            }
+            _ = added
+        }
+        return (out, warnings)
+    }
+
+    private static func providerRule(_ line: String, behavior: String, action: String) -> ManualRule? {
+        switch behavior.lowercased() {
+        case "domain":
+            var value = line
+            var kind: RuleKind = .suffix
+            if value.hasPrefix("+.") { value = String(value.dropFirst(2)); kind = .suffix }
+            else if value.hasPrefix(".") { value = String(value.dropFirst(1)); kind = .suffix }
+            else if value.hasPrefix("*.") { value = String(value.dropFirst(2)); kind = .suffix }
+            else if value.contains("/") || value.contains(":") || value.contains(" ") { return nil }
+            else { kind = .domain }
+            guard !value.isEmpty else { return nil }
+            return ManualRule(kind: kind, value: value.lowercased(), action: action, expanded: true)
+        case "ipcidr":
+            guard RuleParser.isIPValue(line) else { return nil }
+            var cidr = line
+            if !cidr.contains("/") { cidr += cidr.contains(":") ? "/128" : "/32" }
+            return ManualRule(kind: .cidr, value: cidr, action: action, expanded: true)
+        default: // classical
+            // 不带策略栏的写法（Clash 的 rule-provider 大多如此）
+            if let rule = RuleParser.parseClassical(line, action: action) { return rule }
+            guard let parsed = try? RuleParser.parseLine(line, number: 0) else { return nil }
+            var rule = parsed
+            rule.action = action
+            rule.expanded = true
+            return rule
+        }
+    }
+}
+
+// MARK: - 链接
+
+enum LinkError: LocalizedError {
+    case unsupported(String)
+    case malformed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported(let s): return "不支持的链接: \(s.prefix(40))"
+        case .malformed(let s): return "链接格式不对: \(s)"
+        }
+    }
+}
+
+enum LinkCodec {
+    static func hostPort(_ text: String) throws -> (String, Int) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("[") {
+            guard let close = trimmed.firstIndex(of: "]"),
+                  let port = Int(trimmed[trimmed.index(close, offsetBy: 1)...].dropFirst())
+            else { throw LinkError.malformed(trimmed) }
+            return (String(trimmed[trimmed.index(after: trimmed.startIndex)..<close]), port)
+        }
+        let parts = trimmed.split(separator: ":")
+        guard parts.count == 2, let port = Int(String(parts[1])) else {
+            throw LinkError.malformed(trimmed)
+        }
+        return (String(parts[0]), port)
+    }
+
+    static func query(_ query: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for pair in query.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let key = kv.first else { continue }
+            let value = kv.count > 1 ? String(kv[1]) : ""
+            out[String(key).lowercased()] = value.removingPercentEncoding ?? value
+        }
+        return out
+    }
+
+    static func decodeBase64(_ text: String) -> String? {
+        var s = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while s.count % 4 != 0 { s += "=" }
+        guard let data = Data(base64Encoded: s) else { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    /// 一次粘贴可以带多行，也可以是一条 base64 订阅内容
+    static func parse(_ text: String) throws -> [Node] {
+        if !text.contains("://"), let decoded = decodeBase64(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return try parse(decoded)
+        }
+        var nodes: [Node] = []
+        for line in text.split(whereSeparator: { $0.isNewline }) {
+            let trimmed = String(line).trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if !trimmed.contains("://") { continue }
+            nodes.append(try parseOne(trimmed))
+        }
+        if nodes.isEmpty { throw LinkError.malformed("没有找到节点链接") }
+        return nodes
+    }
+
+    static func parseOne(_ raw: String) throws -> Node {
+        guard let schemeEnd = raw.range(of: "://") else { throw LinkError.unsupported(raw) }
+        let scheme = raw[raw.startIndex..<schemeEnd.lowerBound].lowercased()
+        var rest = String(raw[schemeEnd.upperBound...])
+        var name = ""
+        if let hash = rest.firstIndex(of: "#") {
+            name = rest[rest.index(after: hash)...].removingPercentEncoding ?? String(rest[rest.index(after: hash)...])
+            rest = String(rest[..<hash])
+        }
+        var node = Node()
+        node.name = name
+        switch scheme {
+        case "tsubasa":
+            var queryText = ""
+            if let q = rest.firstIndex(of: "?") {
+                queryText = String(rest[rest.index(after: q)...])
+                rest = String(rest[..<q])
+            }
+            let q = query(queryText)
+            var password = q["password"] ?? ""
+            var endpoint = rest
+            if let at = rest.lastIndex(of: "@") {
+                password = String(rest[rest.startIndex..<at]).removingPercentEncoding ?? String(rest[rest.startIndex..<at])
+                endpoint = String(rest[rest.index(after: at)...])
+            }
+            let (host, port) = try hostPort(endpoint)
+            node.type = "tsubasa"
+            node.server = host
+            node.port = port
+            node.password = password
+            node.fec = flag(q["fec"], default: true)
+            // obfs 的值是混淆方式（tls），不是 0/1 布尔：有值、且不是 0/false/off/no 就算开。
+            // 之前用 flag() 读，"tls" 不在 true 列表里 → 落到默认值（7efc469 改成 false 后
+            // 旧单端口节点的混淆被丢掉，服务端开着 obfs 的从此连不上）。
+            let obfsValue = (q["obfs"] ?? "").lowercased()
+            node.obfs = !obfsValue.isEmpty && !["0", "false", "off", "no"].contains(obfsValue)
+            node.cc = flag(q["cc"], default: false)
+            node.streams = flag(q["streams"], default: true)
+            // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
+            let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
+            node.transport = ["auto", "udp", "tcp"].contains(transport) ? transport : "auto"
+            node.paths = max(1, min(16, Int(q["paths"] ?? "") ?? 4))
+            let look = (q["look"] ?? "").lowercased()
+            node.look = ["quic", "tls", "none"].contains(look) ? look : ""
+            // look 节点的伪装域名：核心要求 look 必须带 sni，URI 里没有就直接拒绝整份配置
+            // （"look=quic needs sni"）。之前这里没读 sni，导入后字段是空的。
+            node.sni = q["sni"] ?? q["look-name"] ?? ""
+            node.via = q["via"] ?? ""
+            node.hop = q["hop"] ?? ""
+            node.maxRate = q["max-rate"] ?? ""
+        case "vless", "trojan":
+            guard let q = rest.firstIndex(of: "?") else { throw LinkError.malformed(raw) }
+            let queryText = String(rest[rest.index(after: q)...])
+            rest = String(rest[..<q])
+            let params = query(queryText)
+            guard let at = rest.lastIndex(of: "@") else { throw LinkError.malformed(raw) }
+            let credential = String(rest[rest.startIndex..<at]).removingPercentEncoding ?? String(rest[rest.startIndex..<at])
+            let (host, port) = try hostPort(String(rest[rest.index(after: at)...]))
+            node.type = scheme
+            node.server = host
+            node.port = port
+            if scheme == "vless" { node.uuid = credential } else { node.password = credential }
+            node.security = (params["security"] ?? "").lowercased()
+            node.sni = params["sni"] ?? params["peer"] ?? ""
+            node.flow = params["flow"] ?? ""
+            node.network = (params["type"] ?? "tcp").lowercased()
+            node.path = params["path"] ?? ""
+            node.host = params["host"] ?? ""
+            node.publicKey = params["pbk"] ?? ""
+            node.shortId = params["sid"] ?? ""
+            node.fingerprint = params["fp"] ?? ""
+            node.params = params
+        case "vmess":
+            guard let body = decodeBase64(rest),
+                  let data = body.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { throw LinkError.malformed(raw) }
+            func str(_ keys: String...) -> String {
+                for key in keys {
+                    if let v = json[key] as? String, !v.isEmpty { return v }
+                    if let v = json[key] as? NSNumber { return v.stringValue }
+                }
+                return ""
+            }
+            node.type = "vmess"
+            node.server = str("add")
+            node.port = Int(str("port")) ?? 443
+            node.uuid = str("id")
+            node.alterId = Int(str("aid")) ?? 0
+            node.method = str("scy", "security").isEmpty ? "auto" : str("scy", "security")
+            node.network = str("net").isEmpty ? "tcp" : str("net").lowercased()
+            node.path = str("path")
+            node.host = str("host")
+            node.security = str("tls").isEmpty ? "" : "tls"
+            node.sni = str("sni")
+            if node.name.isEmpty { node.name = str("ps") }
+            node.params = json.mapValues { "\($0)" }
+        case "ss":
+            if let at = rest.lastIndex(of: "@") {
+                let credential = String(rest[rest.startIndex..<at])
+                let (host, port) = try hostPort(String(rest[rest.index(after: at)...]))
+                let plain = decodeBase64(credential) ?? credential
+                guard let colon = plain.firstIndex(of: ":") else { throw LinkError.malformed(raw) }
+                node.type = "ss"
+                node.server = host
+                node.port = port
+                node.method = String(plain[plain.startIndex..<colon])
+                node.password = String(plain[plain.index(after: colon)...])
+            } else {
+                guard let plain = decodeBase64(rest) else { throw LinkError.malformed(raw) }
+                guard let at = plain.lastIndex(of: "@"), let colon = plain.firstIndex(of: ":") else {
+                    throw LinkError.malformed(raw)
+                }
+                let (host, port) = try hostPort(String(plain[plain.index(after: at)...]))
+                node.type = "ss"
+                node.server = host
+                node.port = port
+                node.method = String(plain[plain.startIndex..<colon])
+                node.password = String(plain[plain.index(after: colon)..<at])
+            }
+        case "socks", "socks5":
+            guard let at = rest.lastIndex(of: "@") else { throw LinkError.malformed(raw) }
+            let credential = String(rest[rest.startIndex..<at])
+            let (host, port) = try hostPort(String(rest[rest.index(after: at)...]))
+            let plain = decodeBase64(credential) ?? credential.removingPercentEncoding ?? credential
+            node.type = "socks"
+            node.server = host
+            node.port = port
+            if let colon = plain.firstIndex(of: ":") {
+                node.username = String(plain[plain.startIndex..<colon])
+                node.password = String(plain[plain.index(after: colon)...])
+            }
+        default:
+            throw LinkError.unsupported(raw)
+        }
+        if node.name.isEmpty { node.name = "\(node.server):\(node.port)" }
+        return node
+    }
+
+    static func flag(_ value: String?, default fallback: Bool) -> Bool {
+        guard let value = value?.lowercased() else { return fallback }
+        if ["0", "false", "off", "no"].contains(value) { return false }
+        if ["1", "true", "on", "yes"].contains(value) { return true }
+        return fallback
+    }
+}
+
+extension Node {
+    /// 给 yamabiko 多节点配置用的 URI（nodes = ["tsubasa://…"]）。核心的 URI
+    /// 解析器只认 password / transport / obfs / sni 和 #名字，别的参数它不认，
+    /// 所以不能直接复用 link。
+    var tsubasaCoreURI: String {
+        let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+        var query: [String] = []
+        if transport == "tcp" { query.append("transport=tcp") }
+        // look 开着时混淆不共用（核心也是这么定的），只发 look
+        if !look.isEmpty, look != "none" {
+            query.append("look=\(look)")
+        } else if obfs {
+            query.append("obfs=tls")
+        }
+        if !sni.isEmpty {
+            let value = sni.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sni
+            query.append("sni=\(value)")
+        }
+        if !via.isEmpty {
+            let value = via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via
+            query.append("via=\(value)")
+        }
+        query.append("paths=\(paths)")
+        let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
+        return "tsubasa://\(credential)@\(endpoint)"
+            + (query.isEmpty ? "" : "?" + query.joined(separator: "&")) + "#\(hash)"
+    }
+
+    /// 分享链接
+    var link: String {
+        let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
+        switch type {
+        case "tsubasa":
+            let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+            var out = "tsubasa://\(credential)@\(endpoint)?fec=\(fec ? 1 : 0)&obfs=\(obfs ? 1 : 0)"
+                + "&transport=\(transport)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(paths)"
+            if !look.isEmpty { out += "&look=\(look)" }
+            if !via.isEmpty { out += "&via=\(via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via)" }
+            if !hop.isEmpty { out += "&hop=\(hop)" }
+            if !maxRate.isEmpty { out += "&max-rate=\(maxRate)" }
+            return out + "#\(hash)"
+        case "vless", "trojan":
+            let credential = (type == "vless" ? uuid : password)
+                .addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? ""
+            var query = "security=\(security.isEmpty ? (type == "trojan" ? "tls" : "none") : security)"
+            query += "&type=\(network)"
+            if !sni.isEmpty { query += "&sni=\(sni)" }
+            if !flow.isEmpty { query += "&flow=\(flow)" }
+            if !path.isEmpty { query += "&path=\(path)" }
+            if !host.isEmpty { query += "&host=\(host)" }
+            if !publicKey.isEmpty { query += "&pbk=\(publicKey)" }
+            if !shortId.isEmpty { query += "&sid=\(shortId)" }
+            if !fingerprint.isEmpty { query += "&fp=\(fingerprint)" }
+            return "\(type)://\(credential)@\(endpoint)?\(query)#\(hash)"
+        case "vmess":
+            var json: [String: Any] = [
+                "v": "2", "ps": name, "add": address, "port": String(port), "id": uuid,
+                "aid": String(alterId), "scy": method, "net": network, "type": "none",
+                "host": host, "path": path, "tls": security == "tls" ? "tls" : "", "sni": sni,
+            ]
+            json["v"] = "2"
+            if let data = try? JSONSerialization.data(withJSONObject: json) {
+                return "vmess://" + data.base64EncodedString()
+            }
+            return ""
+        case "ss":
+            let plain = "\(method):\(password)".data(using: .utf8)?.base64EncodedString() ?? ""
+            return "ss://\(plain)@\(endpoint)#\(hash)"
+        case "socks":
+            let plain = Data("\(username):\(password)".utf8).base64EncodedString()
+            return "socks://\(plain)@\(endpoint)#\(hash)"
+        default:
+            return ""
+        }
+    }
+}

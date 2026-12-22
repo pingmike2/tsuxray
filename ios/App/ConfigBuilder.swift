@@ -1,0 +1,440 @@
+import Foundation
+
+/// 把 App 里的节点与设置变成两个核心各自吃的东西。
+enum ConfigBuilder {
+
+    // MARK: - tsubasa / yamabiko
+
+    static func tomlEscape(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    static func sniServerName(_ server: String) -> String {
+        let host = server.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return host.contains(where: { $0.isLetter }) ? host : ""
+    }
+
+    /// 规则里写到的分组名，按出现顺序。
+    static func groupNames(_ rules: [ManualRule]) -> [String] {
+        var names: [String] = []
+        for rule in rules {
+            guard let name = rule.groupName, !names.contains(name) else { continue }
+            names.append(name)
+        }
+        return names
+    }
+
+    /// 分组名 → 组（先精确，再忽略大小写/首尾空格，跟 Clash 一样的宽松）。
+    static func findGroup(_ name: String, in groups: [NodeGroup]) -> NodeGroup? {
+        if let exact = groups.first(where: { $0.name == name }) { return exact }
+        let target = name.trimmingCharacters(in: .whitespaces).lowercased()
+        return groups.first { $0.name.trimmingCharacters(in: .whitespaces).lowercased() == target }
+    }
+
+    struct ResolvedGroup {
+        let name: String    // 规则里写的名字
+        let tag: String     // lane / outbound 名：g1、g2 …
+        let node: Node
+    }
+
+    /// 规则引用到的分组 → 具体节点。组没建或组里没节点时记一条提示，规则按 PROXY 走。
+    static func resolveGroups(rules: [ManualRule], groups: [NodeGroup],
+                              nodes: [Node]) -> (resolved: [ResolvedGroup], warnings: [String]) {
+        var resolved: [ResolvedGroup] = []
+        var warnings: [String] = []
+        for (index, name) in groupNames(rules).enumerated() {
+            guard let group = findGroup(name, in: groups) else {
+                warnings.append("规则里的分组「\(name)」还没建，按 PROXY 走")
+                continue
+            }
+            guard let node = group.selectedNode(in: nodes) else {
+                warnings.append("分组「\(name)」里没有可用节点，按 PROXY 走")
+                continue
+            }
+            resolved.append(ResolvedGroup(name: name, tag: "g\(index + 1)", node: node))
+        }
+        return (resolved, warnings)
+    }
+
+    /// yamabiko 官方（AFK-in-RL）适配器模式配置。Android 版的 [android] 段、
+    /// control/control-token 是 fork 的私有键，上游 configvalidate 会拒绝，
+    /// 这里改写上游认得的 [route] 形式；应用侧不再开控制端口。
+    static func yamabikoConfig(node: Node, nodes: [Node], groups: [NodeGroup],
+                               settings: Settings, rules: [ManualRule]) -> String {
+        let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
+        // 始终走 nodes 写法：老的 exits 写法表达不了 look / via，rc.3 / 300.04 的节点
+        // 走它会连不上（没有 look，服务端不认）。只有当前节点、没分组时 nodes 里就它一个。
+        return yamabikoNodesConfig(node: node, nodes: nodes, settings: settings,
+                                   rules: rules, plan: plan.resolved)
+    }
+
+    /// 适配器地址。隧道内 IPv6（300.04 起）给适配器配一个 IPv6 地址，
+    /// 让 IPv6 流量真的走隧道而不是被拒/直连。
+    static func tunnelAddressLine(ipv6Tunnel: Bool) -> String {
+        ipv6Tunnel ? "tun-addr = \"10.9.0.2/24,fd09::2/64\"\n" : "tun-addr = \"10.9.0.2/24\"\n"
+    }
+
+    /// route.ipv6：block（拒绝，逼回 IPv4）/ direct（放行直连）/ tunnel（隧道内承载，300.04 起）
+    static func ipv6Route(_ settings: Settings) -> String {
+        switch settings.ipv6Mode {
+        case 1: return "block"
+        case 2: return "direct"
+        case 3: return "tunnel"
+        default: return "block"
+        }
+    }
+
+    /// 端口跳跃间隔与上行限速：配置顶层键，不在节点 URI 里。
+    static func hopAndRateLines(_ node: Node) -> String {
+        var out = ""
+        if !node.hop.isEmpty { out += "hop = \"\(tomlEscape(node.hop))\"\n" }
+        if !node.maxRate.isEmpty { out += "max-rate = \"\(tomlEscape(node.maxRate))\"\n" }
+        return out
+    }
+
+    /// 多节点配置里每个节点的名字（App 侧 id → 核心里的名字）。
+    /// 生成配置和发 /switch 指令必须用同一套名字，所以抽成公共函数。
+    static func coreNames(node activeNode: Node, nodes: [Node], plan: [ResolvedGroup])
+        -> (ordered: [Node], names: [UUID: String]) {
+        var ordered: [Node] = [activeNode]
+        for item in plan where !ordered.contains(where: { $0.id == item.node.id }) {
+            ordered.append(item.node)
+        }
+        // 核心的 subscribe 会在第一个坏节点上拒掉整份配置：坏节点不进 nodes 列表。
+        for item in nodes where item.isTsubasa && item.tsubasaInvalidReason == nil
+            && !ordered.contains(where: { $0.id == item.id }) {
+            ordered.append(item)
+        }
+        var used = Set<String>()
+        var names: [UUID: String] = [:]
+        for item in ordered {
+            var base = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if base.isEmpty { base = item.endpoint }
+            var name = base
+            var round = 2
+            while used.contains(name) { name = "\(base) #\(round)"; round += 1 }
+            used.insert(name)
+            names[item.id] = name
+        }
+        return (ordered, names)
+    }
+
+    /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
+    /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
+    static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
+                                    rules: [ManualRule],
+                                    plan: [ResolvedGroup]) -> String {
+        // 节点名是核心认节点的唯一标识：空名用地址顶上，重名加序号。
+        let (ordered, names) = coreNames(node: activeNode, nodes: nodes, plan: plan)
+        let uriLines: [String] = ordered.map { "\"\(tomlEscape($0.tsubasaCoreURI))\"" }
+
+        var out = "nodes = [\(uriLines.joined(separator: ", "))]\n"
+        out += "active = \"\(tomlEscape(names[activeNode.id] ?? activeNode.title))\"\n"
+        // prepare() 里无条件跑 `PSK: pskFor(pw)`。不写 password= 时 pw 是空串，
+        // App 预先派生的 keys 里没有 ""（只有各节点的密码）→ pskFor 当场
+        // crypto.DerivePSK，一次 64 MiB，iOS 扩展 50 MiB 额度当场被杀（无崩溃
+        // 报告、无日志，trace 停在 go prep: pskFor 之后）。写成当前节点的密码，
+        // 就能命中 App 传进来的 keys 缓存，不再派生。
+        if !activeNode.password.isEmpty {
+            out += "password = \"\(tomlEscape(activeNode.password))\"\n"
+        }
+        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
+        out += hopAndRateLines(activeNode)
+        out += "tun-mtu = 1380\n"
+        out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
+        out += "paths = \(max(1, min(16, activeNode.paths)))\n"
+        out += "tcp-insecure = true\n"
+        let sni = sniServerName(activeNode.server)
+        if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
+        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(settings.fecTarget)\n"
+        out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
+        if activeNode.obfs { out += "prefix = \"tls\"\n" }
+        out += "\n[cc]\nenabled = \(activeNode.cc)\ncompete = false\n"
+        out += "\n[streams]\ntcp = \(activeNode.streams)\n"
+
+        var lanes: [String: String] = [:]
+        var laneLines: [String] = []
+        for item in plan {
+            guard let name = names[item.node.id] else { continue }
+            lanes[item.name] = item.tag
+            laneLines.append("\(item.tag) = \"\(tomlEscape(name))\"")
+        }
+        if !laneLines.isEmpty {
+            out += "\n[lanes]\n" + laneLines.joined(separator: "\n") + "\n"
+        }
+
+        out += "\n[route]\n"
+        out += "ipv6 = \"\(ipv6Route(settings))\"\n"
+        // 国内直连：ruleMode 0（国内直连）时打开核心的 china-direct，让它把
+        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连关掉。
+        // 之前为了排查内存被一律写成 none，等于强制全局，分流就没了。
+        out += "china-direct = \(settings.ruleMode == 0 ? "true" : "false")\n"
+        // 直连网段交给核心自己在用户态处理（split=client）：
+        // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
+        // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
+        // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
+        out += "split = \"client\"\n"
+        let goLines = rules.compactMap { rule -> String? in
+            if rule.groupName != nil {
+                // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。
+                return rule.yamabikoLine(lane: lanes[rule.groupName ?? ""] ?? "proxy")
+            }
+            return rule.yamabikoLine(lane: nil)
+        }
+        if !goLines.isEmpty {
+            let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
+            out += "rules = [\(lines)]\n"
+        }
+        return out
+    }
+
+    // MARK: - Xray
+
+    static func streamSettings(_ node: Node) -> [String: Any] {
+        var stream: [String: Any] = ["network": node.network.isEmpty ? "tcp" : node.network]
+        let security = node.security.lowercased()
+        if security == "reality" {
+            var reality: [String: Any] = [
+                "publicKey": node.publicKey,
+                "shortId": node.shortId,
+                "spiderX": "/",
+            ]
+            if !node.fingerprint.isEmpty { reality["fingerprint"] = node.fingerprint }
+            if !node.sni.isEmpty { reality["serverName"] = node.sni }
+            stream["security"] = "reality"
+            stream["realitySettings"] = reality
+        } else if security == "tls" {
+            var tls: [String: Any] = [:]
+            if !node.sni.isEmpty { tls["serverName"] = node.sni }
+            if !node.fingerprint.isEmpty { tls["fingerprint"] = node.fingerprint }
+            stream["security"] = "tls"
+            stream["tlsSettings"] = tls
+        } else {
+            stream["security"] = "none"
+        }
+        switch node.network {
+        case "ws":
+            var ws: [String: Any] = ["path": node.path.isEmpty ? "/" : node.path]
+            if !node.host.isEmpty { ws["headers"] = ["Host": node.host] }
+            stream["wsSettings"] = ws
+        case "grpc":
+            stream["grpcSettings"] = ["serviceName": node.path]
+        case "http":
+            if !node.host.isEmpty || !node.path.isEmpty {
+                stream["httpSettings"] = ["path": node.path, "host": [node.host]]
+            }
+        default:
+            break
+        }
+        return stream
+    }
+
+    static func outbound(_ node: Node, tag: String = "proxy") -> [String: Any] {
+        var out: [String: Any] = ["tag": tag]
+        let address = node.address
+        switch node.type {
+        case "vless":
+            var user: [String: Any] = ["id": node.uuid, "encryption": "none"]
+            if !node.flow.isEmpty { user["flow"] = node.flow }
+            out["protocol"] = "vless"
+            out["settings"] = ["vnext": [[
+                "address": address, "port": node.port, "users": [user],
+            ]]]
+        case "vmess":
+            out["protocol"] = "vmess"
+            out["settings"] = ["vnext": [[
+                "address": address, "port": node.port,
+                "users": [[
+                    "id": node.uuid, "alterId": node.alterId,
+                    "security": node.method.isEmpty ? "auto" : node.method,
+                ]],
+            ]]]
+        case "trojan":
+            out["protocol"] = "trojan"
+            out["settings"] = ["servers": [[
+                "address": address, "port": node.port, "password": node.password,
+            ]]]
+        case "ss":
+            out["protocol"] = "shadowsocks"
+            out["settings"] = ["servers": [[
+                "address": address, "port": node.port,
+                "method": node.method, "password": node.password,
+            ]]]
+        case "socks":
+            var server: [String: Any] = ["address": address, "port": node.port]
+            if !node.username.isEmpty || !node.password.isEmpty {
+                server["users"] = [["user": node.username, "pass": node.password]]
+            }
+            out["protocol"] = "socks"
+            out["settings"] = ["servers": [server]]
+        default:
+            out["protocol"] = "freedom"
+            out["settings"] = [String: Any]()
+            return out
+        }
+        out["streamSettings"] = streamSettings(node)
+        return out
+    }
+
+    static func dnsServer(_ address: String, domains: [String]?, expect: [String]?,
+                          tag: String, skipFallback: Bool) -> [String: Any] {
+        var out: [String: Any] = ["address": address, "timeoutMs": 1500,
+                                  "skipFallback": skipFallback, "tag": tag]
+        if !address.contains("://") { out["port"] = 53 }
+        if let domains { out["domains"] = domains }
+        if let expect { out["expectIPs"] = expect }
+        return out
+    }
+
+    /// Clash 规则的顺序就是匹配顺序（先命中先用）；IPv6 禁止规则放在最前。
+    /// 有 MATCH 时它就是兜底，不再追加模式默认规则。
+    static func routingRules(_ settings: Settings, rules: [ManualRule],
+                             tags: [String: String] = [:]) -> [[String: Any]] {
+        var out: [[String: Any]] = [
+            ["type": "field", "port": "53", "outboundTag": "dns-out"],
+        ]
+        // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
+        if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
+            out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
+        }
+
+        // 相邻、同目标、同类（域名 / IP）的规则合成一条：一条 5000 个 CIDR 的规则
+        // 只有一次集合查找，5000 条一条一个 CIDR 的规则每条连接都要顺序扫 5000 次。
+        // 同目标时域名/IP 两类的相对顺序无所谓，换目标才落盘，所以语义和逐条写一致。
+        var pendingTarget: String?
+        var pendingDomains: [String] = []
+        var pendingIPs: [String] = []
+        var seenDomains = Set<String>()
+        var seenIPs = Set<String>()
+
+        func flushPending() {
+            guard let target = pendingTarget else { return }
+            if !pendingDomains.isEmpty {
+                out.append(["type": "field", "outboundTag": target, "domain": pendingDomains])
+            }
+            if !pendingIPs.isEmpty {
+                out.append(["type": "field", "outboundTag": target, "ip": pendingIPs])
+            }
+            pendingTarget = nil
+            pendingDomains = []
+            pendingIPs = []
+            seenDomains.removeAll()
+            seenIPs.removeAll()
+        }
+
+        var hasMatch = false
+        for rule in rules {
+            // 规则指向分组时出站是那个分组的 outbound；组没建/没节点就退回 PROXY。
+            let target = rule.groupName.flatMap { tags[$0] } ?? rule.action
+            switch rule.kind {
+            case .domain, .suffix, .keyword, .geosite:
+                guard let matcher = rule.xrayDomain else { continue }
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenDomains.insert(matcher).inserted { pendingDomains.append(matcher) }
+            case .geoip:
+                let value = "geoip:\(rule.value)"
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenIPs.insert(value).inserted { pendingIPs.append(value) }
+            case .cidr:
+                if pendingTarget != target { flushPending(); pendingTarget = target }
+                if seenIPs.insert(rule.value).inserted { pendingIPs.append(rule.value) }
+            case .match:
+                flushPending()
+                out.append(["type": "field", "network": "tcp,udp", "outboundTag": target])
+                hasMatch = true
+            case .ruleSet:
+                continue   // 已经在 RuleExpander 里展开，没展开的说明缺内容，跳过
+            }
+        }
+        flushPending()
+
+        if hasMatch { return out }
+        if settings.ruleMode == 0 {
+            out.append(["type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"])
+            out.append(["type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"])
+        }
+        if settings.ruleMode == 2 {
+            out.append(["type": "field", "network": "tcp,udp", "outboundTag": "direct"])
+        }
+        return out
+    }
+
+    /// Xray-core 配置：SOCKS 入站只监听回环，hev-socks5-tunnel（tun2socks）
+    /// 把适配器的包送进来。geoip.dat / geosite.dat 由扩展的 bundle 提供。
+    static func xrayConfig(node: Node, nodes: [Node], groups: [NodeGroup], settings: Settings,
+                           rules: [ManualRule], socksPort: Int) -> String {
+        let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
+        var tags: [String: String] = [:]
+        var groupOutbounds: [[String: Any]] = []
+        for item in plan.resolved {
+            tags[item.name] = item.tag
+            groupOutbounds.append(outbound(item.node, tag: item.tag))
+        }
+        let dnsDirect = settings.dnsDirect.isEmpty ? "https://223.5.5.5/dns-query" : settings.dnsDirect
+        let dnsProxy = settings.dnsProxy.isEmpty ? "https://1.1.1.1/dns-query" : settings.dnsProxy
+
+        var manualDirect: [String] = []
+        var manualProxy: [String] = []
+        for rule in rules where !rule.expanded {
+            guard let matcher = rule.xrayDomain else { continue }
+            if rule.action == "direct" { manualDirect.append(matcher) }
+            else if rule.action == "proxy" || rule.action.hasPrefix("group:") { manualProxy.append(matcher) }
+        }
+
+        var servers: [[String: Any]] = []
+        servers.append(dnsServer(dnsDirect, domains: ["geosite:cn"] + manualDirect,
+                                 expect: ["geoip:cn"], tag: "dns-direct", skipFallback: true))
+        servers.append(dnsServer(dnsProxy, domains: ["geosite:geolocation-!cn"] + manualProxy,
+                                 expect: ["geoip:!cn"], tag: "dns-proxy", skipFallback: true))
+        let fallback = dnsServer(dnsProxy, domains: nil, expect: nil,
+                                 tag: "dns-proxy", skipFallback: false)
+        servers.append(fallback)
+
+        let levels = ["info", "warning", "error"]
+        let logLevel = levels[min(2, max(0, settings.logLevel))]
+
+        let inbound: [String: Any] = [
+            "tag": "socks-in",
+            "listen": "127.0.0.1",
+            "port": socksPort,
+            "protocol": "socks",
+            "settings": ["auth": "noauth", "udp": true],
+            "sniffing": [
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"],
+                "routeOnly": true,
+            ],
+        ]
+
+        let config: [String: Any] = [
+            "log": ["loglevel": logLevel],
+            "dns": [
+                "queryStrategy": "UseIPv4",
+                "serveStale": true,
+                "serveExpiredTTL": 3600,
+                "enableParallelQuery": true,
+                "disableFallbackIfMatch": true,
+                "servers": servers,
+            ],
+            "inbounds": [inbound],
+            "outbounds": [
+                outbound(node),
+            ] + groupOutbounds + [
+                ["tag": "direct", "protocol": "freedom",
+                 "streamSettings": ["sockopt": ["domainStrategy": "UseIPv4"]]],
+                ["tag": "dns-out", "protocol": "dns"],
+                ["tag": "block", "protocol": "freedom",
+                 "settings": ["finalRules": [["action": "block", "delay": 0]]]],
+            ],
+            "routing": [
+                "domainStrategy": "IPIfNonMatch",
+                "rules": routingRules(settings, rules: rules, tags: tags),
+            ],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8)
+        else { return "{}" }
+        return text
+    }
+}

@@ -1,0 +1,250 @@
+import SwiftUI
+import UIKit
+import TsuxrayCore
+
+struct NodeEditorView: View {
+    @EnvironmentObject var state: AppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var node: Node
+    @State private var isNew: Bool
+    @State private var shareText: String?
+
+    private let types = ["tsubasa", "vless", "vmess", "trojan", "ss", "socks"]
+    private let networks = ["tcp", "ws", "grpc", "http"]
+    private let securities = ["", "tls", "reality"]
+    private let transports = ["auto", "udp", "tcp"]
+
+    init(node: Node) {
+        _node = State(initialValue: node)
+        _isNew = State(initialValue: node.server.isEmpty)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("基本")) {
+                    TextField("备注", text: $node.name)
+                    TextField("服务器", text: $node.server)
+                        .keyboardType(.URL)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    HStack {
+                        Text("端口")
+                        TextField("20000", value: $node.port, formatter: NumberFormatter())
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    Picker("类型", selection: $node.type) {
+                        ForEach(types, id: \.self) { Text($0.uppercased()).tag($0) }
+                    }
+                }
+
+                if node.isTsubasa {
+                    Section(header: Text("tsubasa 隧道")) {
+                        SecureField("密码", text: $node.password)
+                        Toggle("FEC 前向纠错", isOn: $node.fec)
+                        Toggle("混淆 obfs", isOn: $node.obfs)
+                            .disabled(!node.look.isEmpty)
+                        if !node.look.isEmpty {
+                            Text("开着 look 伪装时混淆不生效（两者不共用）")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                        Toggle("Streams (TCP 绕 FEC)", isOn: $node.streams)
+                        Toggle("Copa 拥塞控制", isOn: $node.cc)
+                        Picker("传输", selection: $node.transport) {
+                            ForEach(transports, id: \.self) { Text($0).tag($0) }
+                        }
+                        Stepper("多路径 paths: \(node.paths)", value: $node.paths, in: 1...16)
+                    }
+                    Section(
+                        header: Text("rc.3 / 300.04 服务端"),
+                        footer: Text("""
+                        look：QUIC 伪装。开着时混淆不生效（两者不共用），需要服务端也开了 -look。
+                        服务端是 rc.2.5（旧版）就留「关」。核心 300.04 起支持，rc.3 与 300.04 服务端互通，旧服务端照连。
+                        """)) {
+                        Picker("伪装 look", selection: $node.look) {
+                            Text("关").tag("")
+                            Text("quic (UDP，推荐)").tag("quic")
+                            Text("tls (TCP)").tag("tls")
+                        }
+                        TextField("伪装域名 (sni)", text: $node.sni)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                            .disabled(node.look.isEmpty)
+                        TextField("端口跳跃 hop（如 10m，空=关）", text: $node.hop)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        TextField("上行限速 max-rate（如 30M，空=不限）", text: $node.maxRate)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        SecureField("中转密码 via（空=直连）", text: $node.via)
+                    }
+                }
+
+                if node.type == "vless" || node.type == "vmess" || node.type == "trojan" {
+                    Section(header: Text("协议")) {
+                        if node.type != "trojan" {
+                            TextField("UUID", text: $node.uuid)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                        }
+                        if node.type == "trojan" {
+                            SecureField("密码", text: $node.password)
+                        }
+                        if node.type == "vmess" {
+                            HStack {
+                                Text("alterId")
+                                TextField("0", value: $node.alterId, formatter: NumberFormatter())
+                                    .keyboardType(.numberPad)
+                                    .multilineTextAlignment(.trailing)
+                            }
+                            TextField("加密 (auto / aes-128-gcm …)", text: $node.method)
+                                .autocapitalization(.none)
+                        }
+                        if node.type == "vless" {
+                            TextField("flow (xtls-rprx-vision)", text: $node.flow)
+                                .autocapitalization(.none)
+                        }
+                        Picker("传输层", selection: $node.network) {
+                            ForEach(networks, id: \.self) { Text($0).tag($0) }
+                        }
+                        Picker("安全", selection: $node.security) {
+                            ForEach(securities, id: \.self) { Text($0.isEmpty ? "none" : $0).tag($0) }
+                        }
+                        TextField("SNI", text: $node.sni)
+                            .autocapitalization(.none)
+                        TextField("path / serviceName", text: $node.path)
+                            .autocapitalization(.none)
+                        TextField("Host", text: $node.host)
+                            .autocapitalization(.none)
+                        if node.security == "reality" {
+                            TextField("publicKey (pbk)", text: $node.publicKey)
+                                .autocapitalization(.none)
+                            TextField("shortId (sid)", text: $node.shortId)
+                                .autocapitalization(.none)
+                            TextField("fingerprint (fp)", text: $node.fingerprint)
+                                .autocapitalization(.none)
+                        }
+                    }
+                }
+
+                if node.type == "ss" {
+                    Section(header: Text("Shadowsocks")) {
+                        TextField("method", text: $node.method)
+                            .autocapitalization(.none)
+                        SecureField("密码", text: $node.password)
+                    }
+                }
+
+                if node.type == "socks" {
+                    Section(header: Text("SOCKS")) {
+                        TextField("用户名（可空）", text: $node.username)
+                            .autocapitalization(.none)
+                        SecureField("密码（可空）", text: $node.password)
+                    }
+                }
+
+                Section {
+                    Button("复制分享链接") {
+                        UIPasteboard.general.string = node.link
+                        shareText = "已复制"
+                    }
+                }
+                if let shareText {
+                    Section { Text(shareText).font(.footnote).foregroundColor(.secondary) }
+                }
+            }
+            .navigationTitle(isNew ? "添加节点" : "编辑节点")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { save() }
+                        .disabled(node.server.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func save() {
+        if node.name.isEmpty { node.name = "\(node.server):\(node.port)" }
+        node.server = node.server.trimmingCharacters(in: .whitespaces)
+        if isNew || !state.nodes.contains(where: { $0.id == node.id }) {
+            state.add(node)
+            if state.activeNodeID == nil { state.activeNodeID = node.id }
+        } else {
+            state.update(node)
+        }
+        dismiss()
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var state: AppState
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("分词规则")) {
+                    Picker("规则模式", selection: $state.settings.ruleMode) {
+                        ForEach(0..<Settings.ruleModes.count, id: \.self) {
+                            Text(Settings.ruleModes[$0]).tag($0)
+                        }
+                    }
+                    Text("分流规则下一级：手动规则优先于规则模式。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+
+                Section(header: Text("多路径并发")) { Stepper("paths: \(state.activeNode?.paths ?? 4)", value: Binding(get:{state.activeNode?.paths ?? 4}, set:{v in if let id=state.activeNodeID, let i=state.nodes.firstIndex(where:{$0.id==id}){state.nodes[i].paths=v}}), in: 1...16) }
+                Section(header: Text("IPv6")) {
+                    Picker("IPv6", selection: $state.settings.ipv6Mode) {
+                        ForEach(0..<Settings.ipv6Modes.count, id: \.self) {
+                            Text(Settings.ipv6Modes[$0]).tag($0)
+                        }
+                    }
+                }
+
+                Section(header: Text("分流规则（Clash 语法 / 在线规则）")) {
+                    NavigationLink(destination: RulesView()) {
+                        HStack {
+                            Text("规则与在线规则")
+                            Spacer()
+                            Text("\(ruleCountText)")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+
+                Section(header: Text("DNS（仅普通节点用）")) {
+                    TextField("国内 DNS", text: $state.settings.dnsDirect)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    TextField("国外 DNS", text: $state.settings.dnsProxy)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+
+                Section(header: Text("tsubasa FEC 残余丢包预算")) {
+                    TextField("0.0005", text: $state.settings.fecTarget)
+                        .keyboardType(.decimalPad)
+                }
+
+                Section(header: Text("关于")) {
+                    HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuxrayTsubasaVersion())") }
+                    HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuxrayXrayVersion())") }
+                }
+            }
+            .navigationTitle("设置")
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    /// 规则行数 + 在线规则数，给入口一个概览
+    private var ruleCountText: String {
+        let lines = state.settings.manualRules
+            .split(separator: "\n")
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty && !$0.hasPrefix("#") }
+            .count
+        let providers = state.settings.providers.count
+        return providers > 0 ? "\(lines) 行 · \(providers) 个在线规则" : "\(lines) 行"
+    }
+}
