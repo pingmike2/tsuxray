@@ -199,7 +199,8 @@ enum ConfigBuilder {
         // 而名单里写 cidr 只认 Windows/Linux）。这些段不在 cn 注册表里，不写就全被
         // split=client 当成"其他"送进隧道：手机访问路由器/NAS/打印机全废。
         // 169.254.0.0/16 是链路本地（DHCP 失败、Bonjour 那类），Loon 那份 LAN 表里没有。
-        out += "direct = [\"\(lanCIDRs.joined(separator: "\", \""))\"]\n"
+        let directCIDRs = lanCIDRs.map { "\"\($0)\"" }.joined(separator: ", ")
+        out += "direct = [\(directCIDRs)]\n"
         // 直连网段交给核心自己在用户态处理（split=client）：
         // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
@@ -220,7 +221,7 @@ enum ConfigBuilder {
         // 文档给的办法就是「a site it gets wrong needs one rule」：写成 suffix 直连，
         // 核心会用国内解析器解析它、把这些地址单独挂到隧道外。用户自己写过同站规则时不覆盖。
         if settings.ruleMode == 0 {
-            let userValues = rules.map { ($0.value as NSString).lowercased() }
+            let userValues = rules.map { $0.value.lowercased() }
             for suffix in builtinDirectSuffixes {
                 let covered = userValues.contains { $0 == suffix || $0.hasSuffix("." + suffix) }
                 if !covered { goLines.append("suffix,\(suffix),direct") }
