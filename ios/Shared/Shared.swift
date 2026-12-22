@@ -104,26 +104,31 @@ enum SharedDirectory {
     /// 每个候选组一行，给设置页的「共享目录」诊断块用：自签证书的
     /// 描述文件里往往只有证书卖家自己的槽位组，得让人一眼看出实际走的是哪个组、
     /// 那个容器里有没有我们的文件。
-    static var pathReport: [[String: Any]] {
+    static var groupReport: [GroupRow] {
         let chosen = url
         let fm = FileManager.default
         return candidates().map { group in
-            var row: [String: Any] = ["group": group]
             guard let dir = fm.containerURL(forSecurityApplicationGroupIdentifier: group) else {
-                row["available"] = false
-                return row
+                return GroupRow(group: group, ok: false, current: false, container: "", files: "")
             }
-            row["available"] = true
-            row["selected"] = (dir == chosen)
-            row["container"] = dir.path
             var present: [String] = []
             for name in ["tunnel-mirror.json", "tunnel-command.json"] where
                 fm.fileExists(atPath: dir.appendingPathComponent(name).path) {
                 present.append(name)
             }
-            row["files"] = present.joined(separator: ", ")
-            return row
+            return GroupRow(group: group, ok: true, current: dir == chosen,
+                            container: dir.path, files: present.joined(separator: ", "))
         }
+    }
+
+    /// 共享目录诊断的一行（结构体而不是字典：SwiftUI 里取值不用 as? 转型）
+    struct GroupRow: Identifiable {
+        var group: String
+        var ok: Bool
+        var current: Bool
+        var container: String
+        var files: String
+        var id: String { group }
     }
 
     /// 这次探测过哪些组、结果如何 —— 出问题时给用户看，省得又靠猜

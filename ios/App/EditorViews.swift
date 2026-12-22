@@ -180,6 +180,7 @@ struct NodeEditorView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var state: AppState
+    @EnvironmentObject var tunnel: TunnelManager
 
     var body: some View {
         NavigationView {
@@ -228,6 +229,30 @@ struct SettingsView: View {
                         .keyboardType(.decimalPad)
                 }
 
+                Section(header: Text("共享目录（自签证书排查）")) {
+                    if tunnel.sharedGroups.isEmpty {
+                        Text("一个 App Group 都没有").foregroundColor(.secondary)
+                    }
+                    ForEach(tunnel.sharedGroups) { row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(row.group).font(.footnote)
+                                Spacer()
+                                Text(!row.ok ? "打不开" : (row.current ? "在用" : "可用"))
+                                    .font(.footnote).foregroundColor(.secondary)
+                            }
+                            if !row.container.isEmpty {
+                                Text(row.container).font(.caption2).foregroundColor(.secondary)
+                            }
+                            if !row.files.isEmpty {
+                                Text(row.files).font(.caption2).foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    Text(SharedDirectory.diagnosis)
+                        .font(.caption).foregroundColor(.secondary)
+                }
+
                 Section(header: Text("关于")) {
                     HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuxrayTsubasaVersion())") }
                     HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuxrayXrayVersion())") }
@@ -236,6 +261,7 @@ struct SettingsView: View {
             .navigationTitle("设置")
         }
         .navigationViewStyle(.stack)
+        .onAppear { tunnel.refreshSharedGroups() }
     }
 
     /// 规则行数 + 在线规则数，给入口一个概览

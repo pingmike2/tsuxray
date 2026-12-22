@@ -13,6 +13,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var bytesDown: Int64 = 0
     @Published private(set) var activeMode = ""
     @Published var warnings: [String] = []
+    /// 共享目录候选（自签证书排查；名字避开 yamabiko 的 paths）
+    @Published var sharedGroups: [SharedDirectory.GroupRow] = []
     // 隧道质量（/status 的 stats）+ 每个分组的延迟（lanes）
     @Published private(set) var rttMs: Double = 0
     @Published private(set) var paths: [[String: Any]] = []
@@ -45,6 +47,13 @@ final class TunnelManager: ObservableObject {
     private var connectStartedAt: Date?
 
     private var manager: NETunnelProviderManager?
+
+    init() { refreshSharedGroups() }
+
+    /// 重新探测一次共享目录候选（设置页出现时也调一次）
+    func refreshSharedGroups() {
+        sharedGroups = SharedDirectory.groupReport
+    }
     private var sampleAt: Date?
     private var sampleUp: Int64 = 0
     private var sampleDown: Int64 = 0
