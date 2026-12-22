@@ -13,6 +13,10 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var bytesDown: Int64 = 0
     @Published private(set) var activeMode = ""
     @Published var warnings: [String] = []
+    /// 共享目录候选（组名 / 容器路径 / 能不能打开 / 里面有没有我们的文件）：
+    /// 自签证书的描述文件里只有证书卖家的槽位组，取不到 group.cc.bgb.tsuxray 时
+    /// 就得靠这个看实际用的是哪个组（设置页「共享目录」诊断块）。
+    @Published var paths: [[String: Any]] = []
     // 隧道质量（/status 的 stats）+ 每个分组的延迟（lanes）
     @Published private(set) var rttMs: Double = 0
     @Published private(set) var minRttMs: Double = 0
@@ -44,6 +48,13 @@ final class TunnelManager: ObservableObject {
     private var connectStartedAt: Date?
 
     private var manager: NETunnelProviderManager?
+
+    init() { refreshPaths() }
+
+    /// 重新探测一次共享目录候选（设置页出现时也调一次）
+    func refreshPaths() {
+        paths = SharedDirectory.pathReport
+    }
     private var sampleAt: Date?
     private var sampleUp: Int64 = 0
     private var sampleDown: Int64 = 0
