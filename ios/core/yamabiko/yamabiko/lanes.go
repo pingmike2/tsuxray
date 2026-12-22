@@ -105,7 +105,7 @@ func setLaneInConfig(cfgPath, lane, node string) error {
 	if err != nil {
 		return fmt.Errorf("composed config invalid: %w", err)
 	}
-	return conf.WriteFileAtomic(cfgPath, []byte(toml), 0o600)
+	return writeFileAtomic(cfgPath, []byte(toml), 0o600)
 }
 
 // laneNet is an address rule that names a lane.

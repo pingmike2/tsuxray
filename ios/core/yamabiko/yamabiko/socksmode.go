@@ -23,14 +23,26 @@ import (
 // packets the originator emits (toward proxied targets) are tunnelled, and
 // tunnelled replies are injected back into the stack.
 type originatorApp struct {
-	ns *netstack.Originator
-	q  chan []byte
+	ns   *netstack.Originator
+	q    chan []byte
+	wake chan struct{} // WakeRead: a read that waits returns now; nil where none is asked for
+}
+
+// WakeRead ends the wait of a ReadPacket under way, or of the next
+// (relay.ReadWaker).
+func (a *originatorApp) WakeRead() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (a *originatorApp) ReadPacket() ([]byte, error) {
 	select {
 	case p := <-a.q:
 		return p, nil
+	case <-a.wake:
+		return nil, relay.ErrNoPacket
 	case <-time.After(time.Second):
 		return nil, relay.ErrNoPacket // the relay loop re-checks its context and reads again
 	}
@@ -116,7 +128,7 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 		}
 	}
 	go ns.Run(ctx)
-	app := &originatorApp{ns: ns, q: q}
+	app := &originatorApp{ns: ns, q: q, wake: make(chan struct{}, 1)}
 
 	var client relay.Transport
 	started := false
@@ -214,12 +226,12 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 		if n := client.ServerCount(); n >= 0 && n < len(controlExits) {
 			controlExits = controlExits[:n]
 		}
-		stopControl, err := runControl(addr, client, controlExits, cfgPath, nil, nil, nil, stop)
+		stopControl, where, err := runControl(addr, client, controlExits, cfgPath, nil, nil, nil, stop)
 		if err != nil {
 			return errors.New("control plane: " + err.Error())
 		}
 		defer stopControl()
-		log.Printf("yamabiko: control plane at http://%s/", addr)
+		log.Printf("yamabiko: control plane at %s", where)
 	}
 	select {
 	case <-ctx.Done():

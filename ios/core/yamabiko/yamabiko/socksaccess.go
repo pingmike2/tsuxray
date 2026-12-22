@@ -186,7 +186,7 @@ func writeCheckedConfig(cfgPath, text string) error {
 	if err != nil {
 		return fmt.Errorf("the config would be invalid: %w", err)
 	}
-	return conf.WriteFileAtomic(cfgPath, []byte(text), 0o600)
+	return writeFileAtomic(cfgPath, []byte(text), 0o600)
 }
 
 // socksLinks are the links a device on this network imports a key with:

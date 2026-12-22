@@ -258,5 +258,5 @@ func fetchList(ctx context.Context, client *http.Client, address, path string) (
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return list, false, err
 	}
-	return list, true, conf.WriteFileAtomic(path, body, 0o644)
+	return list, true, writeFileAtomic(path, body, 0o644)
 }
