@@ -152,6 +152,15 @@ enum SharedDirectory {
         return try? Data(contentsOf: dir.appendingPathComponent(name))
     }
 
+    /// 写完之后把文件标成「锁屏后读不到」（NSFileProtectionComplete）。
+    /// 官方 yamabiko 的 iOS 端把带密码的配置文本就这么存（.completeFileProtection）。
+    /// 我们的共享文件（状态快照/指令/规则缓存）也加上：锁屏期间扩展写不进去
+    /// （写失败被 try? 吞掉，不影响隧道本身），解锁后 2 秒内的下一次刷新就恢复。
+    static func protect(_ url: URL) {
+        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                               ofItemAtPath: url.path)
+    }
+
     static func path(_ name: String) -> String? {
         url?.appendingPathComponent(name).path
     }
@@ -167,6 +176,7 @@ enum MirrorStore {
     static func write(_ mirror: Mirror) {
         guard let url = fileURL, let data = try? JSONEncoder().encode(mirror) else { return }
         try? data.write(to: url, options: .atomic)
+        SharedDirectory.protect(url)
     }
 
     static func read() -> Mirror? {
@@ -197,6 +207,7 @@ enum CommandStore {
     static func write(_ command: Command) -> Bool {
         guard let url = fileURL, let data = try? JSONEncoder().encode(command) else { return false }
         guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
+        SharedDirectory.protect(url)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(didWriteNotification as CFString), nil, nil, true)

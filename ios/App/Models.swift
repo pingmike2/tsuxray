@@ -411,6 +411,7 @@ enum RuleProviderStore {
     static func write(_ name: String, _ content: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try content.write(to: file(name), atomically: true, encoding: .utf8)
+        SharedDirectory.protect(file(name))
     }
 
     static func remove(_ name: String) {

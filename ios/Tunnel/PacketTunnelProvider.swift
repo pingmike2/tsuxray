@@ -256,12 +256,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 服务器自己不能进隧道，否则节点连不上（核心会把服务器列在 outside 里）
         v4.excludedRoutes = serverRoutes(in: config).compactMap(route)
         settings.ipv4Settings = v4
-        // IPv6：之前这里只配了 v4，没有 ipv6Settings —— 适配器根本没有 IPv6 地址，
-        // 系统手里的 IPv6 流量无处可去，所以「v6 不生效」。
-        // tun-addr = "10.9.0.2/24,fd09::2/64" 时（设置里选「隧道内 IPv6」）把 v6
-        // 也配上：地址取那一项，::/0 进隧道；没配 v6 时仍给一个 ::/0 → 但注意
-        // 核心在 block 模式下会拒掉 v6，这里不能自作主张放行。
-        if let v6addr = tunAddressV6(in: config) {
+        // IPv6：只要核心没有明确说「把 v6 留给物理网卡」（route.ipv6 = "direct"），
+        // 就把 v6 也配进适配器 —— 官方 yamabiko mobile/vpn 就是这么做的。
+        // 不配 ipv6Settings 时系统只把 v4 送进来，手机自带的 v6 从物理网卡走：
+        // 走代理的机器上这是 IPv6 泄漏，优先 AAAA 的应用直接绕过隧道（分流对它
+        // 等于没做）。配了以后核心自己决定：
+        //   block（默认/禁止档）→ 核心拒掉 v6，应用回退 IPv4；
+        //   tunnel（隧道内 IPv6）→ 由隧道承载，地址取 tun-addr 里那一段；
+        //   direct → 上面这个 if 跳过，v6 留在物理网卡上（核心不接管）。
+        // 没有 v6 段时用占位地址 fd79:616d:6162::2（官方用的同一个），block 档下
+        // 核心不会真用它。
+        if ipv6Route(in: config) != "direct" {
+            let v6addr = tunAddressV6(in: config) ?? "fd79:616d:6162::2"
             let v6 = NEIPv6Settings(addresses: [v6addr], networkPrefixLengths: [64])
             v6.includedRoutes = [NEIPv6Route.default()]
             // 节点服务器如果是 IPv6 地址，也要留在隧道外（否则连不上节点）
@@ -333,6 +339,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return part.split(separator: "/").first.map(String.init)
         }
         return nil
+    }
+
+    /// 配置里 [route] 的 ipv6 值：block / direct / tunnel（没写按 block）。
+    private func ipv6Route(in config: String) -> String {
+        for line in config.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("ipv6") else { continue }
+            guard let start = text.firstIndex(of: "\"") else { continue }
+            let rest = text[text.index(after: start)...]
+            guard let end = rest.firstIndex(of: "\"") else { continue }
+            return String(rest[rest.startIndex..<end])
+        }
+        return "block"
     }
 
     /// tun-addr 里的 IPv6 地址（有才返回）。
