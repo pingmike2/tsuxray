@@ -31,7 +31,7 @@ env:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           APP="ios/build/Build/Products/Release-iphoneos/${APP_NAME}.app"
           test -d "$APP/PlugIns/TsuXrayTunnel.appex" || { echo "没有隧道扩展"; ls -R "$APP"; exit 1; }
-          curl -fsSL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/${LDID_VERSION}/ldid_macosx_arm64"
+          curl -fsSL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/${LDID_VERSION}/ldid_macosx_x86_64"
           chmod +x /tmp/ldid
           LDID=/tmp/ldid
           "$LDID" 2>&1 | head -1 || true
