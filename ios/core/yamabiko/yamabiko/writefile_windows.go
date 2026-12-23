@@ -12,3 +12,7 @@ import "os"
 func syncDir(string) error { return nil }
 
 func keepOwner(*os.File, string) {}
+
+func likeOwner(*os.File, string) bool { return true }
+
+const noFollow = 0

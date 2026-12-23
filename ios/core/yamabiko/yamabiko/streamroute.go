@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/pingmike2/tsuxray/ios/core/yamabiko/flows"
 )
 
 // streamRouter carries the TUN's new TCP connections as streams when the exit
@@ -41,6 +42,10 @@ type streamRouter struct {
 	udp    bool         // UDP goes as datagrams on streams
 	own    netip.Prefix // the adapter's network: what is for it goes as packets, from this end's own address
 	own6   netip.Prefix // and its IPv6 one, where IPv6 is carried
+	// stray says of a source that nothing can be answered to it through the
+	// tunnel: an address of this machine's other interfaces. nil where other
+	// machines' traffic comes in too.
+	stray func(netip.Addr) bool
 
 	mu        sync.Mutex
 	flows     map[flowKey]*flowState
@@ -92,6 +97,16 @@ func (r *streamRouter) setOpener(o streamOpener) { r.opener.Store(&openerBox{o})
 // the one a connection to addr goes by, nil when there is none to carry it.
 type placedOpener interface {
 	openerTo(addr netip.Addr) relay.Transport
+}
+
+// wayTo is where a connection to addr goes (bookedDialer).
+func (r *streamRouter) wayTo(addr string) flows.Way {
+	if b := r.opener.Load(); b != nil {
+		if w, ok := b.streamOpener.(interface{ wayTo(string) flows.Way }); ok {
+			return w.wayTo(addr)
+		}
+	}
+	return flows.Way{}
 }
 
 // available says whether a new connection to dst goes as a stream: whether
@@ -152,6 +167,15 @@ func (r *streamRouter) RouteOutbound(pkt []byte) bool {
 	if f == nil {
 		if flags&tcpSYN == 0 || flags&tcpACK != 0 {
 			r.mu.Unlock()
+			if !k.udp && r.stray != nil && r.stray(k.src.Addr()) {
+				// It went out beside the tunnel until its address was routed
+				// into it. The engine resets what it does not know, and the
+				// program opens another connection now and not at a timeout.
+				if flags&tcpRST == 0 {
+					r.engine.Inject(pkt)
+				}
+				return false
+			}
 			return true // a connection from before: it stays in the tunnel
 		}
 		f = &flowState{stream: r.available(k.udp, k.dst.Addr())}

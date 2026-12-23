@@ -193,7 +193,7 @@ func writeCheckedConfig(cfgPath, text string) error {
 // socks5:// and http:// for each of this machine's LAN addresses, or none
 // when the proxy listens on loopback alone.
 func socksLinks(d *conf.Doc, name, key string) []string {
-	listen := strings.TrimSpace(d.Str("socks-listen", ""))
+	listen := proxyListen(d)
 	host, port, err := net.SplitHostPort(listen)
 	if listen == "" || err != nil {
 		return nil

@@ -76,7 +76,7 @@ func validateLanes(d *conf.Doc) (map[string]string, error) {
 	if err != nil || len(lanes) == 0 {
 		return nil, err
 	}
-	if strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+	if proxyListen(d) != "" {
 		return nil, fmt.Errorf("[lanes] needs the network adapter (tun-addr), not socks-listen")
 	}
 	if len(d.Strs("nodes")) == 0 {

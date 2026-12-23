@@ -16,16 +16,26 @@ import (
 // the user's: the panel reads it, and the control socket goes to its owner
 // (giveSocket). Written as root's, the panel could do neither again.
 func keepOwner(f *os.File, path string) {
+	if !likeOwner(f, path) {
+		likeOwner(f, filepath.Dir(path))
+	}
+}
+
+// likeOwner gives f to the owner of what is at path, if anything is.
+func likeOwner(f *os.File, path string) bool {
 	fi, err := os.Stat(path)
 	if err != nil {
-		if fi, err = os.Stat(filepath.Dir(path)); err != nil {
-			return
-		}
+		return false
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); ok && (int(st.Uid) != os.Geteuid() || int(st.Gid) != os.Getegid()) {
 		_ = f.Chown(int(st.Uid), int(st.Gid)) // refused to any but root, who is the one that needs it
 	}
+	return true
 }
+
+// noFollow has an open refuse a link: root's log goes into the user's folder,
+// and to no other file one there may point at.
+const noFollow = syscall.O_NOFOLLOW
 
 // syncDir makes the rename itself durable across a sudden power loss.
 func syncDir(path string) error {

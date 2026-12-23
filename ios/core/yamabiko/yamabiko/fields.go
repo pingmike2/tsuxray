@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/countries"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/subscribe"
 )
 
 // fieldDefaults is what the program takes for the keys a config may leave
@@ -57,6 +57,7 @@ type cfgFields struct {
 	Transport   string         `json:"transport"`
 	TCPSNI      string         `json:"tcp_sni"`
 	TCPInsecure bool           `json:"tcp_insecure"`
+	Mode        string         `json:"mode"` // adapter or proxy; empty: a proxy where socks_listen is set
 	SocksListen string         `json:"socks_listen"`
 	Window      string         `json:"window"`
 	Policy      string         `json:"policy"`
@@ -179,6 +180,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		Transport:      d.Str("transport", "udp"),
 		TCPSNI:         d.Str("tcp-sni", ""),
 		TCPInsecure:    d.Bool("tcp-insecure", false),
+		Mode:           d.Str("mode", ""),
 		SocksListen:    d.Str("socks-listen", ""),
 		Window:         d.Str("window", "auto"),
 		Policy:         d.Str("policy", "auto"),
@@ -381,7 +383,10 @@ func composeTOML(f cfgFields, password string) string {
 	if name := strings.TrimSpace(f.LookName); name != "" { // kept though the look is off, as a form keeps what was typed
 		fmt.Fprintf(&b, "look-name = %s\n", q(name))
 	}
-	if f.SocksListen != "" {
+	if f.Mode != "" {
+		fmt.Fprintf(&b, "mode = %s\n", q(f.Mode))
+	}
+	if f.SocksListen != "" { // kept though yamabiko is an adapter
 		fmt.Fprintf(&b, "socks-listen = %s\n", q(f.SocksListen))
 	}
 	if f.DNS != nil { // absent stays absent: the defaults apply; empty is written, and turns it off

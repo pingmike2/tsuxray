@@ -67,9 +67,11 @@ type muxFlow struct {
 }
 
 type muxEntry struct {
-	port    *tunPort
-	last    time.Time
-	closing bool // a FIN or RST went by
+	port     *tunPort
+	last     time.Time
+	closing  bool // a FIN or RST went by
+	began    time.Time
+	up, down uint64 // bytes, headers and all
 }
 
 const (
@@ -178,6 +180,7 @@ func (m *tunMux) portFor(pkt []byte, now time.Time) *tunPort {
 	}
 	if e := m.flows[k]; e != nil && !e.port.retired.Load() {
 		e.last = now
+		e.up += uint64(len(pkt))
 		e.closing = e.closing || closing
 		e.port.lastUse.Store(now.UnixNano())
 		m.mu.Unlock()
@@ -198,11 +201,12 @@ func (m *tunMux) portFor(pkt []byte, now time.Time) *tunPort {
 		if len(m.flows) >= muxMaxFlows {
 			return p // too many to remember: new ones are not kept apart
 		}
-		e = &muxEntry{}
+		e = &muxEntry{began: now}
 		m.flows[k] = e
 	}
 	e.port = p
 	e.last = now
+	e.up += uint64(len(pkt))
 	e.closing = e.closing || closing
 	p.lastUse.Store(now.UnixNano())
 	return p
@@ -263,8 +267,18 @@ func (m *tunMux) inbound(p *tunPort, pkt []byte, now time.Time) {
 		return
 	}
 	e.last = now
+	e.down += uint64(len(pkt))
 	e.closing = e.closing || closing
 	p.lastUse.Store(now.UnixNano())
+}
+
+// each gives f every connection carried as packets.
+func (m *tunMux) each(f func(muxFlow, muxEntry)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, e := range m.flows {
+		f(k, *e)
+	}
 }
 
 // Flows counts the connections p carries.

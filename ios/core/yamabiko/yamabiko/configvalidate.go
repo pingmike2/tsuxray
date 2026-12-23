@@ -156,9 +156,15 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if err := validateEndpointList(d); err != nil {
 		return err
 	}
+	switch mode := d.Str("mode", ""); {
+	case mode != "" && mode != "adapter" && mode != "proxy":
+		return fmt.Errorf("mode %q is neither adapter nor proxy", mode)
+	case mode == "proxy" && proxyListen(d) == "":
+		return fmt.Errorf(`mode = "proxy" needs socks-listen, where it listens`)
+	}
 	tunAddr := strings.TrimSpace(d.Str("tun-addr", ""))
 	if tunAddr == "" {
-		if strings.TrimSpace(d.Str("socks-listen", "")) == "" {
+		if proxyListen(d) == "" {
 			return fmt.Errorf("tun-addr required")
 		}
 		tunAddr = socksTunAddr // SOCKS mode's internal netstack default
@@ -216,7 +222,7 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if _, err := prefixList(d, "gateway.lan"); err != nil {
 		return err
 	}
-	if d.Bool("gateway.enabled", false) && strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+	if d.Bool("gateway.enabled", false) && proxyListen(d) != "" && d.Str("mode", "") == "" {
 		return fmt.Errorf("gateway.enabled needs the network adapter (tun-addr), not socks-listen")
 	}
 	lanes, err := validateLanes(d)
@@ -291,7 +297,7 @@ func validateEndpointList(d *conf.Doc) error {
 		if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
 			return fmt.Errorf("active node %q does not exist", active)
 		}
-		if strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+		if proxyListen(d) != "" {
 			return fmt.Errorf("socks-listen needs exits/server; nodes are not supported in socks mode yet")
 		}
 		return nil
