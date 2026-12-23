@@ -15,8 +15,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.3.6"
-    CURRENT_PROJECT_VERSION: "14"
+    MARKETING_VERSION: "0.3.7"
+    CURRENT_PROJECT_VERSION: "15"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     ENABLE_BITCODE: NO
@@ -46,8 +46,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: TsuXray
-        CFBundleShortVersionString: "0.3.6"
-        CFBundleVersion: "14"
+        CFBundleShortVersionString: "0.3.7"
+        CFBundleVersion: "15"
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
@@ -76,8 +76,8 @@ targets:
       path: Tunnel/Info.plist
       properties:
         CFBundleDisplayName: TsuXray Tunnel
-        CFBundleShortVersionString: "0.3.6"
-        CFBundleVersion: "14"
+        CFBundleShortVersionString: "0.3.7"
+        CFBundleVersion: "15"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider

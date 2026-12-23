@@ -169,13 +169,21 @@ enum ConfigBuilder {
         out += "tun-mtu = 1380\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
         out += "paths = \(max(1, min(16, activeNode.paths)))\n"
+        // conn-window 不写：核心按内存上限（SetMemoryLimit 24MB）的四分之一
+        // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，
+        // 在 50MB 扩展额度里容易被 jetsam 杀。reorder 同理用核心默认
+        // （开、等 40ms、深 256），配置里不写。
         out += "tcp-insecure = true\n"
         let sni = sniServerName(activeNode.server)
         if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
-        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(settings.fecTarget)\n"
+        // fec target 是用户手填的字符串：解析不出或超出核心认的 [0, 1) 就退回默认，
+        // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
+        let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
+        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(fecTarget)\n"
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
-        out += "\n[cc]\nenabled = \(activeNode.cc)\ncompete = false\n"
+        // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
+        out += "\n[cc]\nenabled = \(activeNode.cc)\n"
         out += "\n[streams]\ntcp = \(activeNode.streams)\n"
 
         var lanes: [String: String] = [:]
@@ -191,10 +199,11 @@ enum ConfigBuilder {
 
         out += "\n[route]\n"
         out += "ipv6 = \"\(ipv6Route(settings))\"\n"
-        // 国内直连：ruleMode 0（国内直连）时打开核心的 china-direct，让它把
-        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连关掉。
-        // 之前为了排查内存被一律写成 none，等于强制全局，分流就没了。
-        out += "china-direct = \(settings.ruleMode == 0 ? "true" : "false")\n"
+        // 国内直连：ruleMode 0（国内直连）时 route.domestic = "cn"，让核心把
+        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连写
+        // "none" 关掉。china-direct 是旧写法（核心还读），新配置只写 domestic，
+        // 两者同时出现核心会拒。之前为了排查内存被一律关掉，等于强制全局。
+        out += "domestic = \"\(settings.ruleMode == 0 ? "cn" : "none")\"\n"
         // 局域网/保留网段不进隧道（官方 routing.md：route.direct 在任何系统上都有效，
         // 而名单里写 cidr 只认 Windows/Linux）。这些段不在 cn 注册表里，不写就全被
         // split=client 当成"其他"送进隧道：手机访问路由器/NAS/打印机全废。
