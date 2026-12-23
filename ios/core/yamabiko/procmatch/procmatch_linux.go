@@ -63,6 +63,7 @@ func (m *linuxMatcher) Refresh() error {
 		flow := Flow{
 			Proto: socket.proto, LocalIP: socket.local.Addr(), LocalPort: socket.local.Port(),
 			RemoteIP: socket.remote.Addr(), RemotePort: socket.remote.Port(),
+			Opening: socket.proto == TCP && socket.state == "02", // TCP_SYN_SENT
 			Process: owners[socket.inode],
 		}
 		idx := len(flows)

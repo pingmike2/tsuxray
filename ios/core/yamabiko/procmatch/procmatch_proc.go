@@ -13,6 +13,7 @@ type procSocket struct {
 	proto  Proto
 	local  netip.AddrPort
 	remote netip.AddrPort
+	state  string // as the table has it, in hex
 	inode  uint64
 }
 
@@ -36,7 +37,7 @@ func parseProcNet(data string, proto Proto) []procSocket {
 		if err != nil || inode == 0 {
 			continue
 		}
-		out = append(out, procSocket{proto: proto, local: local, remote: remote, inode: inode})
+		out = append(out, procSocket{proto: proto, local: local, remote: remote, state: fields[3], inode: inode})
 	}
 	return out
 }

@@ -72,7 +72,28 @@ enum ConfigBuilder {
     /// 适配器地址。隧道内 IPv6（300.04 起）给适配器配一个 IPv6 地址，
     /// 让 IPv6 流量真的走隧道而不是被拒/直连。
     static func tunnelAddressLine(ipv6Tunnel: Bool) -> String {
-        ipv6Tunnel ? "tun-addr = \"10.9.0.2/24,fd09::2/64\"\n" : "tun-addr = \"10.9.0.2/24\"\n"
+        tunnelAddressLine(ipv6Tunnel: ipv6Tunnel, nodeIP: "")
+    }
+
+    /// 节点链接 ip=（310.34：服务端给这个客户端绑的隧道内地址，如 10.9.0.5/24）
+    /// 有就用它，没有/写错了退回默认 10.9.0.2/24。给的是网段（10.9.0.0/24）
+    /// 时取段内 +2，跟默认地址同一个位置。
+    static func tunnelAddressLine(ipv6Tunnel: Bool, nodeIP: String) -> String {
+        let v4 = validTunPrefix(nodeIP) ?? "10.9.0.2/24"
+        return ipv6Tunnel ? "tun-addr = \"\(v4),fd09::2/64\"\n" : "tun-addr = \"\(v4)\"\n"
+    }
+
+    static func validTunPrefix(_ text: String) -> String? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: "/")
+        guard parts.count == 2, let bits = Int(parts[1]), (8...29).contains(bits) else { return nil }
+        let octets = parts[0].split(separator: ".").compactMap { UInt8(String($0)) }
+        guard octets.count == 4 else { return nil }
+        var addr = octets.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << (32 - bits)
+        if addr & ~mask == 0 { addr |= 2 }   // 网段本身：取 +2
+        guard addr & ~mask != ~mask else { return nil }   // 广播地址不行
+        let dotted = [24, 16, 8, 0].map { String((addr >> $0) & 0xff) }.joined(separator: ".")
+        return "\(dotted)/\(bits)"
     }
 
     /// route.ipv6：block（拒绝，逼回 IPv4）/ direct（放行直连）/ tunnel（隧道内承载，300.04 起）
@@ -164,7 +185,11 @@ enum ConfigBuilder {
         if !activeNode.password.isEmpty {
             out += "password = \"\(tomlEscape(activeNode.password))\"\n"
         }
-        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
+        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3,
+                                 nodeIP: activeNode.params["ip"] ?? "")
+        // 310.34 新键 mode：显式写 adapter，免得 socks-listen 之类残留键把
+        // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
+        out += "mode = \"adapter\"\n"
         out += hopAndRateLines(activeNode)
         out += "tun-mtu = 1380\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"

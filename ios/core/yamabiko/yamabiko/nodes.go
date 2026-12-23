@@ -14,9 +14,9 @@ import (
 	"github.com/AFK-in-RL/tsubasa/conf"
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/approute"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/subscribe"
 )
 
 const maxConfiguredNodes = 4096
@@ -148,6 +148,9 @@ func applyNode(base relay.Config, n subscribe.Node, globalPSK []byte) nodeBuild 
 // checks every node's shape and must not pay for every node's key.
 func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
 	cfg := base
+	if cfg.OnReport != nil {
+		cfg.OnReport = cardOf(n.Name)
+	}
 	cfg.PSK = psk
 	cfg.Obfs = n.Obfs
 	if n.ObfsPrefix != "" {

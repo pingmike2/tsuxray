@@ -160,7 +160,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		return err
 	}
 	tracef("run: conf.Parse ok")
-	if strings.TrimSpace(doc.Str("socks-listen", "")) != "" {
+	if proxyListen(doc) != "" {
 		return errors.New("the configuration sets socks-listen: that is the proxy mode, which has no adapter")
 	}
 	if doc.Bool("gateway.enabled", false) {
@@ -356,7 +356,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	case haveNode:
 		client = nodeClient(activeNodeBuild, addrs[0], port, insecure, keepalive)
 		exitNames = []string{activeNode.Name}
-		log.Printf("yamabiko: node %q via %s (tcp=%v obfs=%v)", activeNode.Name, activeNodeBuild.Addr, activeNodeBuild.UseTCP, activeNodeBuild.Cfg.Obfs)
+		log.Printf("yamabiko: node %q via %s (transport=%s obfs=%v)", activeNode.Name, activeNodeBuild.Addr, activeNode.Transport, activeNodeBuild.Cfg.Obfs)
 	case pre.tp == yamabikoTransportTCP:
 		var tlsConf *tls.Config
 		if sni := strings.TrimSpace(doc.Str("tcp-sni", "")); sni != "" {

@@ -1,0 +1,597 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0418FA56AE9F79B64ECD835E /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FA898F735F45BC4B81ECCC2F /* NetworkExtension.framework */; };
+		07B074C2CBBE1939AF435FEE /* TsuxrayCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 20016D04B3460CC6DCEB398C /* TsuxrayCore.xcframework */; };
+		18E46901D3C45BC52817FCFE /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 6237011F2161AF7E5A52B166 /* libresolv.tbd */; };
+		1D637A41687D0590BAB5B948 /* HomeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E1B89D9F5E74193A5911B63 /* HomeViews.swift */; };
+		2917C631F5A14EB1946749E2 /* EditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80E683BF33BE6DD74DE763AE /* EditorViews.swift */; };
+		2EFF5791F0376B05A4BDAFD1 /* TsuXrayTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 03560825C3EDFD7E4CA1D1CD /* TsuXrayTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		30F297CFE08C4E0F1E49E805 /* entitlements.c in Sources */ = {isa = PBXBuildFile; fileRef = 58903F48647533C9293F8F7E /* entitlements.c */; };
+		35EB47F006A8BF9EAD7E5903 /* TunnelManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74791A404EE73F14E7D61309 /* TunnelManager.swift */; };
+		35FEDEBA3385DD711911429E /* geoip.dat in Resources */ = {isa = PBXBuildFile; fileRef = BDCBE2712F57133EEE8E46C6 /* geoip.dat */; };
+		4829A1D5305A1A6917E5C20F /* tunfd.c in Sources */ = {isa = PBXBuildFile; fileRef = E6AB46DCF7409D2790D00FFD /* tunfd.c */; };
+		50E176B635418F98B9432BEA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 70D4D9E4C2BA40DE970E5F27 /* Assets.xcassets */; };
+		571D2CC0A5C51121045B9867 /* PacketTunnelProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44730743F53359FB9287ED3B /* PacketTunnelProvider.swift */; };
+		7D5D20ECA83157451CC74433 /* HevSocks5Tunnel.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = E7404B19FE0DC74D701422BD /* HevSocks5Tunnel.xcframework */; };
+		7EE03CDFA39BE25A2D258D94 /* NetworkExtension.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FA898F735F45BC4B81ECCC2F /* NetworkExtension.framework */; };
+		845517C91C4A39C1F45E6D7C /* geosite.dat in Resources */ = {isa = PBXBuildFile; fileRef = 5DB5CE6189995403D13F53DD /* geosite.dat */; };
+		9201B8DBDBCC7980D527848E /* GroupsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5A88050306D39BCDC1988AF /* GroupsView.swift */; };
+		AAD8D532D9F49B5C98753E49 /* TsuXrayApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C417DE0D2989C8F0C52D6D /* TsuXrayApp.swift */; };
+		AB3358C63730576673EE73AA /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 651B076B1BD77B44D814E384 /* Models.swift */; };
+		AE94F21EA684229494020142 /* entitlements.c in Sources */ = {isa = PBXBuildFile; fileRef = 58903F48647533C9293F8F7E /* entitlements.c */; };
+		BBE4A98AAC20C8C993ED7416 /* ConfigBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78974C73124BC01D5C9A6EB7 /* ConfigBuilder.swift */; };
+		BEB600E6934833BC2143F295 /* TsuxrayCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 20016D04B3460CC6DCEB398C /* TsuxrayCore.xcframework */; };
+		C3588B66E8F5B6E3FF102480 /* RuleViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D363C9D82FAD2CBEDEC7568 /* RuleViews.swift */; };
+		D70B8E577844C9351AACD472 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 6237011F2161AF7E5A52B166 /* libresolv.tbd */; };
+		D9BBA64029A2E013E8FF307E /* Shared.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47C2D2E11EE84E6426147B3 /* Shared.swift */; };
+		DD9F7C43CAA3F0AF5522E591 /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1049A3EB2DCE4D50DA52AE2 /* AppState.swift */; };
+		DFEF61A6C29F0A450283FE9C /* Shared.swift in Sources */ = {isa = PBXBuildFile; fileRef = D47C2D2E11EE84E6426147B3 /* Shared.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		E32C320B921B769F0DCBC738 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B55A1D5840ADDA153EE3D902 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5962EF81FA754877690DE4ED;
+			remoteInfo = TsuXrayTunnel;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B5E39C9515B96342EE2B78AD /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				2EFF5791F0376B05A4BDAFD1 /* TsuXrayTunnel.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		03560825C3EDFD7E4CA1D1CD /* TsuXrayTunnel.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = TsuXrayTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		20016D04B3460CC6DCEB398C /* TsuxrayCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TsuxrayCore.xcframework; path = Frameworks/TsuxrayCore.xcframework; sourceTree = "<group>"; };
+		44730743F53359FB9287ED3B /* PacketTunnelProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PacketTunnelProvider.swift; sourceTree = "<group>"; };
+		4F41E44781F3C60D4697CCAA /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		5149A03F3228AD2690E71722 /* Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; };
+		58903F48647533C9293F8F7E /* entitlements.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = entitlements.c; sourceTree = "<group>"; };
+		5DB5CE6189995403D13F53DD /* geosite.dat */ = {isa = PBXFileReference; path = geosite.dat; sourceTree = "<group>"; };
+		6237011F2161AF7E5A52B166 /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
+		651B076B1BD77B44D814E384 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		70D4D9E4C2BA40DE970E5F27 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		74791A404EE73F14E7D61309 /* TunnelManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TunnelManager.swift; sourceTree = "<group>"; };
+		7515C201DDAD75E33F31D84E /* Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridging-Header.h"; sourceTree = "<group>"; };
+		77C43F5A28949A57DFCEBB3F /* .gitkeep */ = {isa = PBXFileReference; path = .gitkeep; sourceTree = "<group>"; };
+		78974C73124BC01D5C9A6EB7 /* ConfigBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigBuilder.swift; sourceTree = "<group>"; };
+		7D363C9D82FAD2CBEDEC7568 /* RuleViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RuleViews.swift; sourceTree = "<group>"; };
+		80E683BF33BE6DD74DE763AE /* EditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorViews.swift; sourceTree = "<group>"; };
+		87C3001A20C9B9895F9D548D /* tunfd.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = tunfd.h; sourceTree = "<group>"; };
+		8E1B89D9F5E74193A5911B63 /* HomeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeViews.swift; sourceTree = "<group>"; };
+		A1049A3EB2DCE4D50DA52AE2 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		AA4DC3BCE33B60B8754146ED /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		B28BED7BDDC25B0A909E388D /* TsxEntitlements.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = TsxEntitlements.h; sourceTree = "<group>"; };
+		B5A88050306D39BCDC1988AF /* GroupsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GroupsView.swift; sourceTree = "<group>"; };
+		BAE64DCAD0A7F34A30937DB0 /* Tunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Tunnel.entitlements; sourceTree = "<group>"; };
+		BDCBE2712F57133EEE8E46C6 /* geoip.dat */ = {isa = PBXFileReference; path = geoip.dat; sourceTree = "<group>"; };
+		C7357D704C7BFFD465D95710 /* TsuXray.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TsuXray.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CE204E4B03B07FE7647C0A58 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		D47C2D2E11EE84E6426147B3 /* Shared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared.swift; sourceTree = "<group>"; };
+		E6AB46DCF7409D2790D00FFD /* tunfd.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = tunfd.c; sourceTree = "<group>"; };
+		E7404B19FE0DC74D701422BD /* HevSocks5Tunnel.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = HevSocks5Tunnel.xcframework; path = Frameworks/HevSocks5Tunnel.xcframework; sourceTree = "<group>"; };
+		F9C417DE0D2989C8F0C52D6D /* TsuXrayApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TsuXrayApp.swift; sourceTree = "<group>"; };
+		FA898F735F45BC4B81ECCC2F /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		751B4480A8A97EF3593D0A39 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BEB600E6934833BC2143F295 /* TsuxrayCore.xcframework in Frameworks */,
+				7D5D20ECA83157451CC74433 /* HevSocks5Tunnel.xcframework in Frameworks */,
+				0418FA56AE9F79B64ECD835E /* NetworkExtension.framework in Frameworks */,
+				18E46901D3C45BC52817FCFE /* libresolv.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B8D23B3CE24C0E17B09BB2D3 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				07B074C2CBBE1939AF435FEE /* TsuxrayCore.xcframework in Frameworks */,
+				7EE03CDFA39BE25A2D258D94 /* NetworkExtension.framework in Frameworks */,
+				D70B8E577844C9351AACD472 /* libresolv.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1E33432DB79B83DE8CCE3187 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				E7404B19FE0DC74D701422BD /* HevSocks5Tunnel.xcframework */,
+				6237011F2161AF7E5A52B166 /* libresolv.tbd */,
+				FA898F735F45BC4B81ECCC2F /* NetworkExtension.framework */,
+				20016D04B3460CC6DCEB398C /* TsuxrayCore.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		4517AD8D4293EA60F67BF74B /* Assets */ = {
+			isa = PBXGroup;
+			children = (
+				77C43F5A28949A57DFCEBB3F /* .gitkeep */,
+				BDCBE2712F57133EEE8E46C6 /* geoip.dat */,
+				5DB5CE6189995403D13F53DD /* geosite.dat */,
+			);
+			path = Assets;
+			sourceTree = "<group>";
+		};
+		520B99C40E6975DAA20BB061 /* Tunnel */ = {
+			isa = PBXGroup;
+			children = (
+				5149A03F3228AD2690E71722 /* Bridging-Header.h */,
+				CE204E4B03B07FE7647C0A58 /* Info.plist */,
+				44730743F53359FB9287ED3B /* PacketTunnelProvider.swift */,
+				E6AB46DCF7409D2790D00FFD /* tunfd.c */,
+				87C3001A20C9B9895F9D548D /* tunfd.h */,
+				BAE64DCAD0A7F34A30937DB0 /* Tunnel.entitlements */,
+				4517AD8D4293EA60F67BF74B /* Assets */,
+			);
+			path = Tunnel;
+			sourceTree = "<group>";
+		};
+		651234CAD4DD0E2A968A297F = {
+			isa = PBXGroup;
+			children = (
+				F7E6181DBDFEC40586F07FA7 /* App */,
+				708A5AA57014359FD8D9F788 /* Shared */,
+				520B99C40E6975DAA20BB061 /* Tunnel */,
+				1E33432DB79B83DE8CCE3187 /* Frameworks */,
+				8E41A3BECDAD13A26EFADD2C /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		708A5AA57014359FD8D9F788 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				58903F48647533C9293F8F7E /* entitlements.c */,
+				D47C2D2E11EE84E6426147B3 /* Shared.swift */,
+				B28BED7BDDC25B0A909E388D /* TsxEntitlements.h */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		8E41A3BECDAD13A26EFADD2C /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C7357D704C7BFFD465D95710 /* TsuXray.app */,
+				03560825C3EDFD7E4CA1D1CD /* TsuXrayTunnel.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F7E6181DBDFEC40586F07FA7 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				4F41E44781F3C60D4697CCAA /* App.entitlements */,
+				A1049A3EB2DCE4D50DA52AE2 /* AppState.swift */,
+				70D4D9E4C2BA40DE970E5F27 /* Assets.xcassets */,
+				7515C201DDAD75E33F31D84E /* Bridging-Header.h */,
+				78974C73124BC01D5C9A6EB7 /* ConfigBuilder.swift */,
+				80E683BF33BE6DD74DE763AE /* EditorViews.swift */,
+				B5A88050306D39BCDC1988AF /* GroupsView.swift */,
+				8E1B89D9F5E74193A5911B63 /* HomeViews.swift */,
+				AA4DC3BCE33B60B8754146ED /* Info.plist */,
+				651B076B1BD77B44D814E384 /* Models.swift */,
+				7D363C9D82FAD2CBEDEC7568 /* RuleViews.swift */,
+				F9C417DE0D2989C8F0C52D6D /* TsuXrayApp.swift */,
+				74791A404EE73F14E7D61309 /* TunnelManager.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5962EF81FA754877690DE4ED /* TsuXrayTunnel */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 91F469D3037EADED0A629E50 /* Build configuration list for PBXNativeTarget "TsuXrayTunnel" */;
+			buildPhases = (
+				C9BCCBD608C71C81003B1A4F /* Sources */,
+				A200245CD4AFCEC375635D47 /* Resources */,
+				751B4480A8A97EF3593D0A39 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TsuXrayTunnel;
+			packageProductDependencies = (
+			);
+			productName = TsuXrayTunnel;
+			productReference = 03560825C3EDFD7E4CA1D1CD /* TsuXrayTunnel.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B54CF25A653B67C5634B69F0 /* TsuXray */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 999A77A2CA74570373807AE9 /* Build configuration list for PBXNativeTarget "TsuXray" */;
+			buildPhases = (
+				1340FD76E393148CFE78A3D3 /* Sources */,
+				0CDE8C6ED9E058455C9C1F2E /* Resources */,
+				B8D23B3CE24C0E17B09BB2D3 /* Frameworks */,
+				B5E39C9515B96342EE2B78AD /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				92F68B558413C000BE70356E /* PBXTargetDependency */,
+			);
+			name = TsuXray;
+			packageProductDependencies = (
+			);
+			productName = TsuXray;
+			productReference = C7357D704C7BFFD465D95710 /* TsuXray.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B55A1D5840ADDA153EE3D902 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					5962EF81FA754877690DE4ED = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+					B54CF25A653B67C5634B69F0 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 95193BCC21832A78914EF5F4 /* Build configuration list for PBXProject "TsuXray" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 651234CAD4DD0E2A968A297F;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 8E41A3BECDAD13A26EFADD2C /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B54CF25A653B67C5634B69F0 /* TsuXray */,
+				5962EF81FA754877690DE4ED /* TsuXrayTunnel */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0CDE8C6ED9E058455C9C1F2E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				50E176B635418F98B9432BEA /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A200245CD4AFCEC375635D47 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				35FEDEBA3385DD711911429E /* geoip.dat in Resources */,
+				845517C91C4A39C1F45E6D7C /* geosite.dat in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1340FD76E393148CFE78A3D3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD9F7C43CAA3F0AF5522E591 /* AppState.swift in Sources */,
+				BBE4A98AAC20C8C993ED7416 /* ConfigBuilder.swift in Sources */,
+				2917C631F5A14EB1946749E2 /* EditorViews.swift in Sources */,
+				9201B8DBDBCC7980D527848E /* GroupsView.swift in Sources */,
+				1D637A41687D0590BAB5B948 /* HomeViews.swift in Sources */,
+				AB3358C63730576673EE73AA /* Models.swift in Sources */,
+				C3588B66E8F5B6E3FF102480 /* RuleViews.swift in Sources */,
+				D9BBA64029A2E013E8FF307E /* Shared.swift in Sources */,
+				AAD8D532D9F49B5C98753E49 /* TsuXrayApp.swift in Sources */,
+				35EB47F006A8BF9EAD7E5903 /* TunnelManager.swift in Sources */,
+				AE94F21EA684229494020142 /* entitlements.c in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C9BCCBD608C71C81003B1A4F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				571D2CC0A5C51121045B9867 /* PacketTunnelProvider.swift in Sources */,
+				DFEF61A6C29F0A450283FE9C /* Shared.swift in Sources */,
+				30F297CFE08C4E0F1E49E805 /* entitlements.c in Sources */,
+				4829A1D5305A1A6917E5C20F /* tunfd.c in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		92F68B558413C000BE70356E /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5962EF81FA754877690DE4ED /* TsuXrayTunnel */;
+			targetProxy = E32C320B921B769F0DCBC738 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		00BC0D068F0F691244C3C022 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tunnel/Tunnel.entitlements;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Frameworks\"",
+				);
+				INFOPLIST_FILE = Tunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = cc.bgb.tsuxray.tunnel;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Tunnel/Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		2EFBD4B1D82121D6A27A46EB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 11;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.3.4;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Release;
+		};
+		5749D1CBEE62F461370B8358 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Frameworks\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = cc.bgb.tsuxray;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6D61FE9272B17842D22F03C4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Tunnel/Tunnel.entitlements;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Frameworks\"",
+				);
+				INFOPLIST_FILE = Tunnel/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = cc.bgb.tsuxray.tunnel;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "Tunnel/Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		C5E4BBA73B93948543C41992 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Frameworks\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = cc.bgb.tsuxray;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		FE1E9CB27BBC5CBBB615387C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Manual;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 11;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_BITCODE = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.3.4;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.9;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		91F469D3037EADED0A629E50 /* Build configuration list for PBXNativeTarget "TsuXrayTunnel" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				00BC0D068F0F691244C3C022 /* Debug */,
+				6D61FE9272B17842D22F03C4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		95193BCC21832A78914EF5F4 /* Build configuration list for PBXProject "TsuXray" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FE1E9CB27BBC5CBBB615387C /* Debug */,
+				2EFBD4B1D82121D6A27A46EB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		999A77A2CA74570373807AE9 /* Build configuration list for PBXNativeTarget "TsuXray" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5749D1CBEE62F461370B8358 /* Debug */,
+				C5E4BBA73B93948543C41992 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B55A1D5840ADDA153EE3D902 /* Project object */;
+}

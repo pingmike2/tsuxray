@@ -167,7 +167,30 @@ socks-listen = "127.0.0.1:1080"
 	}
 }
 
-// TestExampleConfigsValidate 删掉：上游示例配置在仓库根/ deploy/，我们 iOS fork 没有那份文件。
+func TestExampleConfigsValidate(t *testing.T) {
+	t.Setenv("TSUBASA_PASSWORD", "")
+	for _, path := range []string{"../../yamabiko.example.toml", "../../deploy/yamabiko.toml.example", "../../deploy/yamabiko-lanes.toml.example"} {
+		t.Run(path, func(t *testing.T) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := conf.Parse(b)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if err := validateYamabikoDoc(d); err != nil {
+				t.Fatalf("semantic validation: %v", err)
+			}
+			if path == "../../yamabiko.example.toml" { // copied on every system, some of which have no routing by application
+				addrRules, _ := splitRules(d.Strs("route.rules"))
+				if p, err := appPolicy(d, addrRules); err != nil || !p.Empty() {
+					t.Fatalf("it asks for routing by application (%v)", err)
+				}
+			}
+		})
+	}
+}
 
 // [apps] turned off is off, also beside an address rule, which needs no [apps].
 func TestAppsTurnedOffHaveNoSay(t *testing.T) {
@@ -355,5 +378,34 @@ func TestFieldsWriteTheLook(t *testing.T) {
 	}
 	if len(targets) != 1 || targets[0].Look != "quic" || targets[0].SNI != "www.example.org" {
 		t.Fatalf("probe targets %+v", targets)
+	}
+}
+
+// What is set for the adapter and for the proxy stays in the file while
+// yamabiko is the other; without a mode an address to listen at makes a proxy.
+func TestAModeKeepsWhatIsSetForTheOther(t *testing.T) {
+	const both = "exits = [\"a=192.0.2.1:15300\"]\npassword = \"p\"\ntun-addr = \"10.9.0.2/24\"\nsocks-listen = \"127.0.0.1:7890\"\n"
+	for _, c := range []struct{ what, toml, listens, refused string }{
+		{"no mode", both, "127.0.0.1:7890", ""},
+		{"adapter", "mode = \"adapter\"\n" + both, "", ""},
+		{"proxy", "mode = \"proxy\"\n" + both, "127.0.0.1:7890", ""},
+		{"an adapter with servers", "mode = \"adapter\"\nnodes = [\"tsubasa://p@192.0.2.1:15300#a\"]\ntun-addr = \"10.9.0.2/24\"\nsocks-listen = \"127.0.0.1:7890\"\n", "", ""},
+		{"a proxy with a gateway set", "mode = \"proxy\"\n" + both + "[gateway]\nenabled = true\n", "127.0.0.1:7890", ""},
+		{"no mode, and a gateway set", both + "[gateway]\nenabled = true\n", "127.0.0.1:7890", "gateway.enabled"},
+		{"a proxy with nowhere to listen", "mode = \"proxy\"\nexits = [\"a=192.0.2.1:15300\"]\npassword = \"p\"\ntun-addr = \"10.9.0.2/24\"\n", "", "socks-listen"},
+		{"no such mode", "mode = \"both\"\n" + both, "127.0.0.1:7890", "neither"},
+	} {
+		d := mustDoc(t, c.toml)
+		err := validateYamabikoDoc(d)
+		if got := proxyListen(d); got != c.listens || (err == nil) != (c.refused == "") || err != nil && !strings.Contains(err.Error(), c.refused) {
+			t.Errorf("%s: listens at %q, %v", c.what, got, err)
+		}
+		if err != nil {
+			continue
+		}
+		again := mustDoc(t, composeTOML(fieldsFromDoc(d), "p"))
+		if proxyListen(again) != c.listens || again.Str("socks-listen", "") != d.Str("socks-listen", "") || again.Bool("gateway.enabled", false) != d.Bool("gateway.enabled", false) {
+			t.Errorf("%s: written by the form as\n%s", c.what, composeTOML(fieldsFromDoc(d), "p"))
+		}
 	}
 }

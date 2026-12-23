@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,15 @@ const udpRelayIdle = 60 * time.Second
 // tests inject a fake.
 type Dialer interface {
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+type sourceKey struct{}
+
+// Source is the application's end of the connection a Dialer is asked to open
+// one for, from the context it is asked with.
+func Source(ctx context.Context) netip.AddrPort {
+	src, _ := ctx.Value(sourceKey{}).(netip.AddrPort)
+	return src
 }
 
 // Stats are the engine's counters for the control plane.
@@ -195,7 +205,7 @@ func (e *Engine) onTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	r.Complete(false)
-	go e.relay("tcp", gonet.NewTCPConn(&wq, ep), dstOf(id))
+	go e.relay("tcp", gonet.NewTCPConn(&wq, ep), id)
 }
 
 func (e *Engine) onUDP(r *udp.ForwarderRequest) bool {
@@ -205,13 +215,13 @@ func (e *Engine) onUDP(r *udp.ForwarderRequest) bool {
 	if terr != nil {
 		return false
 	}
-	go e.relay("udp", gonet.NewUDPConn(&wq, ep), dstOf(id))
+	go e.relay("udp", gonet.NewUDPConn(&wq, ep), id)
 	return true
 }
 
 // relay dials the destination (bound to the physical NIC) and splices it with
 // the terminated app connection.
-func (e *Engine) relay(network string, app net.Conn, dst string) {
+func (e *Engine) relay(network string, app net.Conn, id stack.TransportEndpointID) {
 	e.mu.Lock()
 	if e.ctx.Err() != nil {
 		e.mu.Unlock()
@@ -224,8 +234,8 @@ func (e *Engine) relay(network string, app net.Conn, dst string) {
 	defer app.Close()
 	stopApp := context.AfterFunc(e.ctx, func() { _ = app.Close() })
 	defer stopApp()
-	ctx, cancel := context.WithTimeout(e.ctx, e.dialTO)
-	remote, err := e.dialer.DialContext(ctx, network, dst)
+	ctx, cancel := context.WithTimeout(context.WithValue(e.ctx, sourceKey{}, srcOf(id)), e.dialTO)
+	remote, err := e.dialer.DialContext(ctx, network, dstOf(id))
 	cancel()
 	if err != nil {
 		e.cDialFail.Add(1)
@@ -300,6 +310,12 @@ func copyIdle(dst, src net.Conn, idle time.Duration) {
 func dstOf(id stack.TransportEndpointID) string {
 	ip := net.IP(id.LocalAddress.AsSlice())
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(id.LocalPort)))
+}
+
+// srcOf is where the application's end is: the stack's remote one.
+func srcOf(id stack.TransportEndpointID) netip.AddrPort {
+	a, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+	return netip.AddrPortFrom(a, id.RemotePort)
 }
 
 func errf(what string, e tcpip.Error) error {

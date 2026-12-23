@@ -93,6 +93,7 @@ type Options struct {
 type Decision struct {
 	At      time.Time `json:"at"`
 	Name    string    `json:"name"`
+	Site    string    `json:"site"` // what of the name its owner registered (Recent)
 	Type    string    `json:"type"`
 	Verdict string    `json:"verdict"`         // direct, proxy, block, domestic, foreign; "" where nothing decided
 	Lane    string    `json:"lane,omitempty"`  // the lane a proxy rule names
@@ -137,6 +138,7 @@ const (
 	maxHeld       = 64            // questions held on one probe
 	maxWorkers    = 128           // questions being answered at once
 	maxDecisions  = 400           // names kept for the control plane
+	maxTold       = 8192          // addresses remembered with the name they answered
 	probeTimeout  = 1500 * time.Millisecond
 	answerTimeout = 2500 * time.Millisecond
 	settledTTL    = 10 * time.Second // how long a question answered at home drops the tunnel's late answer
@@ -172,6 +174,11 @@ type settle struct {
 	until time.Time
 }
 
+type told struct {
+	name string
+	at   time.Time
+}
+
 type job struct {
 	changes []change
 	then    func()
@@ -192,6 +199,7 @@ type Desk struct {
 	settled   map[holdKey]settle // questions answered at home whose tunnel answers are to be dropped
 	learned   uint64             // bumped whenever a probe sorts a name or a site
 	decisions map[string]*Decision
+	told      map[netip.Addr]told  // the name each address was last the answer for
 	cache     map[cacheKey]*cached // answers the tunnel brought, kept (cache.go)
 	renewals  map[holdKey]renewal  // questions let through to renew one
 	stats     Stats
@@ -226,6 +234,7 @@ func New(opt Options) *Desk {
 		confirm:   map[string]bool{},
 		settled:   map[holdKey]settle{},
 		decisions: map[string]*Decision{},
+		told:      map[netip.Addr]told{},
 		cache:     map[cacheKey]*cached{},
 		renewals:  map[holdKey]renewal{},
 		wake:      make(chan struct{}, 1),
@@ -236,10 +245,10 @@ func New(opt Options) *Desk {
 }
 
 // SetRules replaces the rules, and reports whether they differ from those in
-// force. When they do, what was learned under the old ones is forgotten and the
-// routes made for it taken out; rules the same as those in force change
-// nothing, so that saving other settings does not disturb the routes that
-// connections are using.
+// force. When they do, the addresses given out lately go at once as the new
+// ones say of their names, since who asked for one may keep it and ask no
+// more. Rules the same as those in force change nothing, so that saving other
+// settings does not disturb the routes that connections are using.
 func (d *Desk) SetRules(r *Rules) bool {
 	if r == nil {
 		r = NewRules()
@@ -250,7 +259,22 @@ func (d *Desk) SetRules(r *Rules) bool {
 		return false
 	}
 	d.rules.Store(r)
-	d.enqueue(d.table.reset(), nil)
+	now, was := d.opt.Now(), d.table.entries
+	d.table.entries = map[netip.Addr]*entry{}
+	for a, t := range d.told {
+		if now.Sub(t.at) >= d.table.hold {
+			continue
+		}
+		verdict, rule := r.Match(t.name)
+		lane := ""
+		if verdict == Proxy {
+			lane = rule.Lane
+		}
+		one := []addrTTL{{Addr: a}}
+		d.table.learn(now, t.name, verdict, r.direct > 0, one)
+		d.table.place(now, lane, one)
+	}
+	d.enqueue(changed(was, d.table.entries), nil)
 	clear(d.cache) // answers asked under the old rules, which may send their names elsewhere
 	clear(d.renewals)
 	return true
@@ -517,9 +541,11 @@ func (d *Desk) sorted(m map[string]class, key string, now time.Time) (class, boo
 	return c, true
 }
 
-// siteOf is the registrable part of a name, the one its owner registered:
+// Site is the registrable part of a name, the one its owner registered:
 // www.bilibili.com and api.bilibili.com are both bilibili.com, and
 // a.example.co.uk is example.co.uk. A name that has none is its own site.
+func Site(name string) string { return siteOf(name) }
+
 func siteOf(name string) string {
 	if site, err := publicsuffix.EffectiveTLDPlusOne(name); err == nil {
 		return site
@@ -854,6 +880,15 @@ func typeName(t uint16) string {
 // noteLocked keeps what became of a name, for Recent. Only address questions
 // are kept, and a name nothing decided is kept only when a route came of it.
 func (d *Desk) noteLocked(now time.Time, q question, dec Decision, addrs []addrTTL, changes []change) {
+	for _, a := range addrs {
+		if len(d.told) >= maxTold {
+			for old := range d.told { // any one: a connection asks for its name as it opens
+				delete(d.told, old)
+				break
+			}
+		}
+		d.told[a.Addr.Unmap()] = told{q.Name, now}
+	}
 	for _, c := range changes {
 		switch c.Route {
 		case routeTunnel:
@@ -895,6 +930,19 @@ func (d *Desk) noteLocked(now time.Time, q question, dec Decision, addrs []addrT
 	d.decisions[q.Name] = &dec
 }
 
+// NameOf is the name addr was last the answer for, and its site; "" for an
+// address no answer had. Asked as a connection opens, it is the name the
+// connection was opened for, though others have the address too.
+func (d *Desk) NameOf(addr netip.Addr) (name, site string) {
+	d.mu.Lock()
+	name = d.told[addr.Unmap()].name
+	d.mu.Unlock()
+	if name == "" {
+		return "", ""
+	}
+	return name, siteOf(name)
+}
+
 // Recent returns what became of the names seen lately, newest first.
 func (d *Desk) Recent() []Decision {
 	d.mu.Lock()
@@ -903,6 +951,9 @@ func (d *Desk) Recent() []Decision {
 		out = append(out, *dec)
 	}
 	d.mu.Unlock()
+	for i := range out {
+		out[i].Site = siteOf(out[i].Name)
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if !out[i].At.Equal(out[j].At) {
 			return out[i].At.After(out[j].At)

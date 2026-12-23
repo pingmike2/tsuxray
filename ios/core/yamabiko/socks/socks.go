@@ -330,8 +330,21 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+type clientKey struct{}
+
+// Client is the end of the connection a Dialer is asked for on the client's
+// side: the proxied application's own socket, or, for UDP, the one it asked
+// for the association with.
+func Client(ctx context.Context) netip.AddrPort {
+	a, _ := ctx.Value(clientKey{}).(netip.AddrPort)
+	return a
+}
+
 func (s *Server) handle(ctx context.Context, c net.Conn, ip netip.Addr, keyed bool) {
 	defer c.Close()
+	if a, ok := c.RemoteAddr().(*net.TCPAddr); ok {
+		ctx = context.WithValue(ctx, clientKey{}, netip.AddrPortFrom(ip, uint16(a.Port)))
+	}
 	stopCancel := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stopCancel()
 	if err := c.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {

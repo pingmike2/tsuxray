@@ -31,7 +31,7 @@ func RunProxy(ctx context.Context, config []byte, ready func(listening net.Addr)
 	if err != nil {
 		return err
 	}
-	listen := strings.TrimSpace(doc.Str("socks-listen", ""))
+	listen := proxyListen(doc)
 	if listen == "" {
 		return errors.New("the configuration sets no socks-listen: only the proxy mode runs this way")
 	}
@@ -40,4 +40,14 @@ func RunProxy(ctx context.Context, config []byte, ready func(listening net.Addr)
 		return err
 	}
 	return runSocksMode(ctx, doc, pre.cfg, pre.addrs, pre.exitNames, listen, "", ready)
+}
+
+// proxyListen is where yamabiko listens as a proxy, and empty when it is a
+// network adapter. mode says which of the two it is, and what is set for the
+// other waits; without it an address in socks-listen makes a proxy.
+func proxyListen(d *conf.Doc) string {
+	if d.Str("mode", "") == "adapter" {
+		return ""
+	}
+	return strings.TrimSpace(d.Str("socks-listen", ""))
 }

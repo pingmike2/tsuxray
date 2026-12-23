@@ -14,8 +14,8 @@ import (
 	"testing"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/socks"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/subscribe"
 )
 
 func TestComposeTOMLPreservesNewTransportFields(t *testing.T) {
@@ -334,6 +334,7 @@ control = "127.0.0.1:9301"
 transport = "tcp"
 tcp-sni = "example.com"
 tcp-insecure = true
+mode = "proxy"
 socks-listen = "0.0.0.0:1080"
 reorder = true
 reorder-hold = "30ms"

@@ -107,8 +107,13 @@ func logsHandler(ring *logRing, writeJSON func(http.ResponseWriter, any)) http.H
 	}
 }
 
-// logOutput is where the log goes: the ring GET /logs serves, then stderr.
-// The ring comes first: a yamabiko started without a console (the panel
-// starts one detached) has no stderr, and a write there fails, which stops
-// the rest of a MultiWriter.
-func logOutput(stderr io.Writer) io.Writer { return io.MultiWriter(coreLog, stderr) }
+// logOutput is where the log goes: the ring GET /logs serves, the file if
+// there is one (nil: none), then stderr. That comes last: a yamabiko started
+// without a console (the panel starts one detached) has none, and a write
+// there fails, which stops the rest of a MultiWriter.
+func logOutput(file *logFile, stderr io.Writer) io.Writer {
+	if file == nil {
+		return io.MultiWriter(coreLog, stderr)
+	}
+	return io.MultiWriter(coreLog, file, stderr)
+}

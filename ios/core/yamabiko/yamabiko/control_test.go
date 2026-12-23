@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -352,6 +353,37 @@ func TestControlNodesChecksPlainExits(t *testing.T) {
 	if len(nodes) != 1 || nodes[0].Name != wire.LocalAddr().String() || !nodes[0].OK {
 		t.Fatalf("a single server, named by its address: %+v", nodes)
 	}
+
+	// A node through a chain of relays (via=) is checked as the client goes:
+	// the first relay under the chain's key, the server at the end under its
+	// own, through the chain. One whose server does not take its key is not.
+	chain := relay.Config{PSK: pskFor("the chain's password"), Win: sizing.Window{}, MaxWire: 1452, Policy: sizing.Auto}
+	last, err := relay.ListenUDP("127.0.0.1:0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer last.Close()
+	carrier, carried := relay.NewCarrier(last, chain)
+	go carrier.Run(ctx)
+	far := cfg
+	far.MaxWire, _ = relay.CarriedSizes(0)
+	go relay.NewServer(carried, upstream, far).Run(ctx)
+	mid, err := relay.ListenUDP("127.0.0.1:0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mid.Close()
+	go relay.NewMiddle(mid, last.LocalAddr().(*net.UDPAddr), chain, chain).Run(ctx)
+	viaNode := func(password, name string) string {
+		return "tsubasa://" + password + "@" + mid.LocalAddr().String() + "?via=" + url.QueryEscape("the chain's password") + "#" + name
+	}
+	nodes = check("nodes = [\"" + viaNode("plain-exit-password", "far") + "\", \"" + viaNode("not-the-far-password", "stranger") + "\"]\n")
+	if len(nodes) != 2 || nodes[0].Name != "far" || !nodes[0].OK || nodes[0].Server != mid.LocalAddr().String() {
+		t.Fatalf("a node through a chain: %+v", nodes)
+	}
+	if nodes[1].Name != "stranger" || nodes[1].OK {
+		t.Fatalf("a node through a chain whose server does not take its key: %+v", nodes[1])
+	}
 }
 
 func TestLogRingKeepsTheLastLinesNumbered(t *testing.T) {
@@ -511,7 +543,7 @@ func TestControlQuit(t *testing.T) {
 // A log that cannot be written to stderr is still written to the ring.
 func TestTheLogReachesTheRingWithoutAStderr(t *testing.T) {
 	_, before := coreLog.After(0)
-	l := log.New(logOutput(failingWriter{}), "", 0)
+	l := log.New(logOutput(nil, failingWriter{}), "", 0)
 	l.Print("without a stderr, one")
 	l.Print("without a stderr, two")
 	lines, _ := coreLog.After(before)

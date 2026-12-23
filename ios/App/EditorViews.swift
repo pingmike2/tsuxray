@@ -12,7 +12,7 @@ struct NodeEditorView: View {
     private let types = ["tsubasa", "vless", "vmess", "trojan", "ss", "socks"]
     private let networks = ["tcp", "ws", "grpc", "http"]
     private let securities = ["", "tls", "reality"]
-    private let transports = ["auto", "udp", "tcp"]
+    private let transports = ["auto", "udp", "tcp", "faketcp", "faketcp-auto"]
 
     init(node: Node) {
         _node = State(initialValue: node)

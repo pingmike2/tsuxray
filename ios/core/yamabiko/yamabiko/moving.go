@@ -19,7 +19,7 @@ import (
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/streamconn"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/subscribe"
+	"github.com/AFK-in-RL/tsubasa/subscribe"
 )
 
 // movingParts is what a move needs of the run that started.
@@ -124,7 +124,7 @@ func newMovingTunnel(ctx context.Context, mux *tunMux, first relay.Transport, po
 			if err := wireOutside(nb.Cfg.Control, a, p.devName); err != nil {
 				return nil, 0, err
 			}
-			log.Printf("yamabiko: reaching node %q via %s (tcp=%v obfs=%v)", name, a, nb.UseTCP, nb.Cfg.Obfs)
+			log.Printf("yamabiko: reaching node %q via %s (transport=%s obfs=%v)", name, a, nodes[i].Transport, nb.Cfg.Obfs)
 			return nodeClient(nb, a, port, insecure, p.keepalive), slices.Index(names, name), nil
 		}
 		return l

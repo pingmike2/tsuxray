@@ -40,6 +40,7 @@ func TestSwiftYamabikoConfigIsAccepted(t *testing.T) {
 	config := fmt.Sprintf(`exits = ["exit=%s"]
 password = %q
 tun-addr = "10.9.0.2/24"
+mode = "adapter"
 tun-mtu = 1380
 transport = "udp"
 paths = 4

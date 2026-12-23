@@ -30,7 +30,7 @@ struct Node: Codable, Identifiable, Hashable {
     var obfs: Bool = false
     var cc: Bool = false
     var streams: Bool = true
-    var transport: String = "auto"     // auto / udp / tcp
+    var transport: String = "auto"     // auto / udp / tcp / faketcp / faketcp-auto
     var paths: Int = 4
     // rc.3 / 300.04 服务端的参数（核心 300.04 起支持）
     var look: String = ""              // "" / quic / tls：QUIC(TLS) 伪装；开着时 obfs 不生效
@@ -76,8 +76,9 @@ struct Node: Codable, Identifiable, Hashable {
         let lk = look == "none" ? "" : look
         if !lk.isEmpty {
             if sni.isEmpty { return "look 节点缺 sni（伪装域名）" }
-            if lk == "quic" && transport == "tcp" { return "look=quic 只能走 udp" }
-            if lk == "tls" && transport != "tcp" { return "look=tls 只能走 tcp" }
+            // 核心 subscribe 的搭配：quic 走 udp/faketcp-auto，tls 走 tcp/faketcp
+            if lk == "quic" && !["udp", "auto", "faketcp-auto"].contains(transport) { return "look=quic 只能走 udp" }
+            if lk == "tls" && !["tcp", "faketcp"].contains(transport) { return "look=tls 只能走 tcp" }
         }
         if !via.isEmpty && transport == "tcp" { return "via 中转只能走 udp" }
         return nil
@@ -616,7 +617,7 @@ enum LinkCodec {
             node.streams = flag(q["streams"], default: true)
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
             let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
-            node.transport = ["auto", "udp", "tcp"].contains(transport) ? transport : "auto"
+            node.transport = ["auto", "udp", "tcp", "faketcp", "faketcp-auto"].contains(transport) ? transport : "auto"
             node.paths = max(1, min(16, Int(q["paths"] ?? "") ?? 4))
             let look = (q["look"] ?? "").lowercased()
             node.look = ["quic", "tls", "none"].contains(look) ? look : ""
@@ -624,6 +625,9 @@ enum LinkCodec {
             // （"look=quic needs sni"）。之前这里没读 sni，导入后字段是空的。
             node.sni = q["sni"] ?? q["look-name"] ?? ""
             node.via = q["via"] ?? ""
+            // 310.34 的 ip=：服务端给这个客户端绑定的隧道内地址（形如 10.9.0.5/24）。
+            // 存 params 不加新字段，免得旧版存下的节点 JSON 解不出来整表清空。
+            if let ip = q["ip"], !ip.isEmpty { node.params["ip"] = ip }
             node.hop = q["hop"] ?? ""
             node.maxRate = q["max-rate"] ?? ""
         case "vless", "trojan":
@@ -730,7 +734,7 @@ extension Node {
     var tsubasaCoreURI: String {
         let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
         var query: [String] = []
-        if transport == "tcp" { query.append("transport=tcp") }
+        if ["tcp", "faketcp", "faketcp-auto"].contains(transport) { query.append("transport=\(transport)") }
         // look 开着时混淆不共用（核心也是这么定的），只发 look
         if !look.isEmpty, look != "none" {
             query.append("look=\(look)")
@@ -744,6 +748,9 @@ extension Node {
         if !via.isEmpty {
             let value = via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via
             query.append("via=\(value)")
+        }
+        if let ip = params["ip"], !ip.isEmpty {
+            query.append("ip=\(ip.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ip)")
         }
         query.append("paths=\(paths)")
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
