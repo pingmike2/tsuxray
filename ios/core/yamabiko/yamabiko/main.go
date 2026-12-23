@@ -232,6 +232,16 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	if cfg.Report > 0 {
 		cfg.OnReport = func(s string) { fmt.Print(s) }
 	}
+	if doc.Bool("streams.tcp", true) {
+		cfg.OnSession = func(exit string, streams bool) {
+			if !streams {
+				relay.WarnPackets("yamabiko", "the exit ("+exit+") takes no streams",
+					"run tsubasa-tun there, with -streams (streams = true in its config file); if that address is a relay's (tsubasa-middle), name it with via= in the node's link")
+			}
+		}
+	} else {
+		relay.WarnPackets("yamabiko", "streams.tcp = false in the config", "take that line out")
+	}
 	// With the adapter, the host's traffic goes into the tunnel, and the
 	// tunnel's own wire must not: see wireControl.
 	tunName := doc.Str("tun", "yamabiko0")

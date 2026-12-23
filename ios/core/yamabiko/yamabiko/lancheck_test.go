@@ -1,6 +1,7 @@
 package yamabiko
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
@@ -19,30 +20,41 @@ tcp-insecure = true
 
 [fec]
 enabled = true
-target = 0.001
+target = 0.0005
 
 [obfs]
 enabled = false
 
 [cc]
 enabled = false
-compete = false
 
 [streams]
 tcp = true
 
 [route]
 ipv6 = "block"
-china-direct = true
+domestic = "cn"
 direct = ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15"]
 split = "client"
 rules = ["suffix,douyin.com,direct", "suffix,douyinvod.com,direct"]
 `
-	d, err := conf.Parse([]byte(cfg))
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
-	if err := validateYamabikoDoc(d); err != nil {
-		t.Fatalf("validate: %v", err)
+	// 国内直连（domestic = "cn"）和全局代理/直连（domestic = "none"）两档
+	// 都要能过校验，且 domesticOf 读回来的就是写进去的值。配置里不再有
+	// 旧键 china-direct / cc.compete（ConfigBuilder 0.3.7 起不写）。
+	for _, want := range []string{"cn", "none"} {
+		text := strings.Replace(cfg, `domestic = "cn"`, `domestic = "`+want+`"`, 1)
+		if strings.Contains(text, "china-direct") || strings.Contains(text, "compete") {
+			t.Fatalf("legacy key in generated shape")
+		}
+		d, err := conf.Parse([]byte(text))
+		if err != nil {
+			t.Fatalf("domestic=%s parse: %v", want, err)
+		}
+		if err := validateYamabikoDoc(d); err != nil {
+			t.Fatalf("domestic=%s validate: %v", want, err)
+		}
+		if got, err := domesticOf(d); err != nil || got != want {
+			t.Fatalf("domesticOf = %q, %v; want %q", got, err, want)
+		}
 	}
 }
