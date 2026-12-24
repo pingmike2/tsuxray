@@ -39,7 +39,19 @@ final class TunnelManager: ObservableObject {
     /// 本次连接生成配置时的核心节点名（id → 名字），发切换指令要用
     private var coreNodeNames: [UUID: String] = [:]
     private var coreNodeList: [Node] = []
+    /// 生成配置时各节点的指纹：节点在连接后被改过（地址/密码/传输…），
+    /// 无感切换切过去的还是旧参数，必须重启隧道重新生成配置。
+    private var coreFingerprints: [UUID: String] = [:]
     private var lastReplyID = ""
+    /// 状态新鲜度：最后一次拿到「新鲜」/status 的时刻（控制面直回或未过期的快照）。
+    /// 系统报 .connected 只说明适配器在，不说明扩展/核心还活着——扩展被 jetsam
+    /// 杀掉或核心卡死时 status 可以一直是 connected，流量却全黑洞。
+    @Published private(set) var tunnelStale = false
+    private var lastStatusAt: Date?
+    /// 正在验证的无感切换：写了指令不等于切了，限时内 liveActive 没变成目标
+    /// 就强制重启隧道（带上重启要用的上下文）。
+    private var pendingSwitch: (id: String, name: String, node: Node,
+                                settings: Settings?, nodes: [Node], groups: [NodeGroup])?
 
     /// 扩展回消息的情况：ok / HTTP xxx / 扩展没有回应（给界面排查用）
     @Published private(set) var channel = ""
@@ -106,12 +118,58 @@ final class TunnelManager: ObservableObject {
 
     /// 隧道开着、但 App 是重新启动的时候（装新包、被杀）activeMode 还是空的，
     /// 那样 refresh() 就不会去要 /status，延迟流量永远显示不出来。从 VPN 配置里读回来。
+    /// 节点名映射/lane/指纹也一并读回：它们是生成运行中那份配置时定的，
+    /// 现场按当前选中节点重算会在重名节点上算出另一套名字，切换切错节点。
     private func adoptMode() {
         guard let proto = manager?.protocolConfiguration as? NETunnelProviderProtocol,
               let conf = proto.providerConfiguration,
               let mode = conf[Shared.modeKey] as? String
         else { return }
         if activeMode != mode { activeMode = mode }
+        if coreNodeNames.isEmpty, let raw = conf[Shared.coreNamesKey] as? [String: String] {
+            var names: [UUID: String] = [:]
+            for (key, value) in raw { if let id = UUID(uuidString: key) { names[id] = value } }
+            if !names.isEmpty { coreNodeNames = names }
+        }
+        if laneTags.isEmpty, let raw = conf[Shared.laneTagsKey] as? [String: String] {
+            laneTags = raw
+        }
+        if coreFingerprints.isEmpty, let raw = conf[Shared.fingerprintsKey] as? [String: String] {
+            var prints: [UUID: String] = [:]
+            for (key, value) in raw { if let id = UUID(uuidString: key) { prints[id] = value } }
+            coreFingerprints = prints
+        }
+    }
+
+    /// 清掉一切「活状态」：实际节点、流量、延迟、lane、模式、名字映射。
+    /// 断开和新连接前都要清，否则旧 actual 会被当成新会话的实际节点显示，
+    /// 旧名字映射会让切换指令发给一个已经不存在的核心。
+    private func clearLiveState() {
+        liveActive = ""
+        liveExits = []
+        paths = []
+        bytesUp = 0
+        bytesDown = 0
+        speedUp = 0
+        speedDown = 0
+        sampleAt = nil
+        rttMs = 0
+        minRttMs = 0
+        btlbwMbps = 0
+        lossPct = 0
+        tunnelDelayMs = nil
+        laneRtt = [:]
+        laneProblem = [:]
+        laneConnections = [:]
+        laneTags = [:]
+        coreNodeNames = [:]
+        coreNodeList = []
+        coreFingerprints = [:]
+        activeMode = ""
+        channel = ""
+        tunnelStale = false
+        lastStatusAt = nil
+        pendingSwitch = nil
     }
 
     private func follow(_ manager: NETunnelProviderManager) {
@@ -178,19 +236,10 @@ final class TunnelManager: ObservableObject {
                     }
                 }
             }
-            bytesUp = 0
-            bytesDown = 0
-            speedUp = 0
-            speedDown = 0
-            sampleAt = nil
-            rttMs = 0
-            minRttMs = 0
-            btlbwMbps = 0
-            lossPct = 0
-            tunnelDelayMs = nil
-            laneRtt = [:]
-            laneProblem = [:]
-            laneConnections = [:]
+            // 以前这里只清流量/延迟，liveActive/paths/activeMode/名字映射全留着：
+            // 重连后第一份新状态到之前，界面显示的「实际」还是上一个节点；
+            // 若新状态一直拿不到，就整场显示旧的。全部清掉。
+            clearLiveState()
         default:
             break
         }
@@ -205,6 +254,18 @@ final class TunnelManager: ObservableObject {
         problem = nil
         warnings = []
         log = []
+        // 旧会话的实际节点/快照/指令一律作废，别让它们冒充新会话的状态，
+        // 更别让残留指令在新隧道起来后把节点切回上一个。
+        // 只清活数据不清名字映射：下面校验失败提前返回时旧隧道可能还在跑，
+        // 名字映射清了就再也切不动它；成功路径里它们会被新值覆盖。
+        liveActive = ""
+        liveExits = []
+        paths = []
+        tunnelStale = false
+        lastStatusAt = nil
+        pendingSwitch = nil
+        CommandStore.clear()
+        MirrorStore.clear()
         activeMode = node.isTsubasa ? "tsubasa" : "xray"
         messageTimeouts = 0      // 新会话重新试一次消息通道
 
@@ -245,6 +306,16 @@ final class TunnelManager: ObservableObject {
         tunnelDelayMs = nil
 
         var provider: [String: Any] = [Shared.modeKey: node.isTsubasa ? "tsubasa" : "xray"]
+        // 名字映射/lane/指纹随配置存进系统：App 被杀重启后 adoptMode 读回同一套，
+        // 不用现场重算（重算在重名/改名后会和运行中的核心对不上）。
+        if !coreNodeNames.isEmpty {
+            provider[Shared.coreNamesKey] = Dictionary(
+                uniqueKeysWithValues: coreNodeNames.map { ($0.key.uuidString, $0.value) })
+            coreFingerprints = Dictionary(uniqueKeysWithValues: coreNodeList.map { ($0.id, $0.fingerprintKey) })
+            provider[Shared.fingerprintsKey] = Dictionary(
+                uniqueKeysWithValues: coreFingerprints.map { ($0.key.uuidString, $0.value) })
+        }
+        if !laneTags.isEmpty { provider[Shared.laneTagsKey] = laneTags }
         var serverAddress = node.endpoint
         if node.isTsubasa {
             // 当前节点本身会被核心拒收（整份配置会被拒，报错只说第一个坏节点）——先说清楚
@@ -296,13 +367,45 @@ final class TunnelManager: ObservableObject {
                     }
             }
             let manager = loaded ?? NETunnelProviderManager()
+            // 旧隧道还连着/连着中/断开中时直接 save+start 是这批 bug 的主犯：
+            // 对已连接的 session 调 startVPNTunnel() 是空操作，新配置根本没被
+            // 扩展读过，UI 选了新节点、实际还是旧节点（且不报错）。
+            // 先停旧的，等它真正落到 disconnected 再起新的。
+            if manager.connection.status != .disconnected
+                && manager.connection.status != .invalid {
+                manager.connection.stopVPNTunnel()
+                let deadline = Date().addingTimeInterval(10)
+                while manager.connection.status != .disconnected
+                        && manager.connection.status != .invalid
+                        && Date() < deadline {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                if manager.connection.status != .disconnected
+                    && manager.connection.status != .invalid {
+                    problem = "旧隧道停不下来（状态 \(manager.connection.status.rawValue)），"
+                        + "新配置没有生效。到系统设置 → VPN 里关掉 TsuXray 再连接。"
+                    return
+                }
+            }
             let proto = NETunnelProviderProtocol()
             proto.providerBundleIdentifier = Shared.tunnelBundleID
             proto.serverAddress = serverAddress
             proto.providerConfiguration = provider
+            // 明确写死这几项，别吃系统/旧配置的残留值：
+            // - onDemand 关：断开/退出后系统不能自己把隧道拉回来
+            //   （「退了 App 还没网、要重启」有一半是它在反复拉起死隧道）；
+            // - includeAllNetworks/enforceRoutes 关：开了以后连本地/蜂窝服务
+            //   流量也全进隧道，核心一死整机没网且无路可绕；
+            // - disconnectOnSleep 关：锁屏不主动断（断了靠用户重连，不是自愈）。
+            proto.includeAllNetworks = false
+            proto.excludeLocalNetworks = false
+            proto.enforceRoutes = false
+            proto.disconnectOnSleep = false
             manager.protocolConfiguration = proto
             manager.localizedDescription = "TsuXray"
             manager.isEnabled = true
+            manager.isOnDemandEnabled = false
+            manager.onDemandRules = nil
             try await manager.saveToPreferences()
             try await manager.loadFromPreferences()
             self.manager = manager
@@ -315,7 +418,29 @@ final class TunnelManager: ObservableObject {
     }
 
     func disconnect() {
+        // 用户主动断开不是连接失败：清掉 connectStartedAt，
+        // 不然 90 秒内断开会把扩展轨迹当错误弹出来。
+        connectStartedAt = nil
+        pendingSwitch = nil
+        switchNotice = nil
+        // 残留指令/快照清掉：指令会被下个扩展进程重放切回旧节点，
+        // 快照会被当成活状态（running=true、actual=旧节点）。
+        CommandStore.clear()
+        MirrorStore.clear()
+        clearLiveState()
         manager?.connection.stopVPNTunnel()
+    }
+
+    /// 等隧道真正落到 disconnected（重启/重连前用，别靠固定 sleep 猜）。
+    func waitDisconnected(timeout: TimeInterval = 10) async -> Bool {
+        guard let manager else { return true }
+        let deadline = Date().addingTimeInterval(timeout)
+        while manager.connection.status != .disconnected
+                && manager.connection.status != .invalid {
+            if Date() >= deadline { return false }
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return true
     }
 
     // MARK: 问隧道
@@ -325,10 +450,19 @@ final class TunnelManager: ObservableObject {
     /// 超过这个次数就只走 App Group 快照，连上成功后清零重来。
     private var messageTimeouts = 0
     private var messagesDead: Bool { messageTimeouts >= 3 }
+    private var messagesDeadSince: Date?
 
     /// 问扩展。扩展万一不回（被系统挂起），4 秒后放弃，不能把整条轮询卡死。
     private func send(_ request: TunnelRequest) async -> Data? {
-        if messagesDead { return nil }
+        if messagesDead {
+            // 以前判死后整个会话不再试：扩展后来活了也只能读快照。
+            // 每 60 秒放行一次探活，通了 messageTimeouts 自然清零。
+            if let since = messagesDeadSince, Date().timeIntervalSince(since) < 60 {
+                return nil
+            }
+            messagesDeadSince = Date()
+            messageTimeouts = 2   // 只放行这一次，失败立刻回到判死
+        }
         guard let session = manager?.connection as? NETunnelProviderSession,
               let data = try? JSONEncoder().encode(request)
         else { return nil }
@@ -373,34 +507,94 @@ final class TunnelManager: ObservableObject {
         await control(method, target)
     }
 
+    /// 快照多久没更新算过期。扩展每 2 秒写一次，6 秒没新快照 = 巡检已停
+    /// （被杀/卡死/锁屏写不进去），里面的 running/actual 全是历史，不能当活状态。
+    private static let mirrorStaleAfter: TimeInterval = 6
+    /// 多久没拿到新鲜状态算隧道无响应（界面标 stale、切换走强制重启）。
+    private static let statusStaleAfter: TimeInterval = 10
+
+    private func markFresh() {
+        lastStatusAt = Date()
+        tunnelStale = false
+    }
+
+    /// 状态过期/核心已死：清掉实际节点等活数据，别再拿旧的冒充。
+    /// 不在这里自动断开——App Group 读不到时隧道可能还好好的，
+    /// 真死了由扩展自己的巡检 cancelTunnelWithError 释放路由。
+    private func markStale(_ why: String) {
+        channel = why
+        tunnelStale = true
+        liveActive = ""
+        liveExits = []
+        paths = []
+        speedUp = 0
+        speedDown = 0
+        sampleAt = nil
+    }
+
     func refresh() async {
+        if status == .disconnected || status == .invalid { return }
         if activeMode.isEmpty { adoptMode() }
+        // 快照先读出来：回执（切换成败）只在快照里，以前控制面一通就
+        // 根本不读快照，切换失败的回执永远没人看。
+        let mirror = MirrorStore.read()
+        let mirrorAge = mirror.map { Date().timeIntervalSince($0.time) }
+        let mirrorFresh = (mirrorAge ?? .infinity) <= Self.mirrorStaleAfter
+        if let mirror, mirrorFresh {
+            take(reply: mirror.reply)
+            if !mirror.logs.isEmpty { appendLog(mirror.logs) }
+        }
         if activeMode == "tsubasa" {
             if let answer = await control("GET", "/status") {
-                channel = answer.status == 200 ? "ok" : "隧道回了 HTTP \(answer.status)"
-                if answer.status == 200 { take(status: answer.body) }
-            } else if let mirror = MirrorStore.read() {
-                // 消息没送到：读扩展落在 App Group 的快照
-                // 快照在，但要看核心是不是真在跑：核心挂了快照文件还在
-                channel = mirror.running ? "ok"
-                    : "隧道核心没有在运行" + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)")
-                if mirror.running, !mirror.statusBody.isEmpty { take(status: mirror.statusBody) }
-                if !mirror.logs.isEmpty { appendLog(mirror.logs) }
-                take(reply: mirror.reply)
+                if answer.status == 200 {
+                    channel = "ok"
+                    take(status: answer.body)
+                    markFresh()
+                } else {
+                    // 扩展活着但核心不在跑（503 no tunnel is running 等）：
+                    // 这是明确的死，不是拿不到状态。
+                    markStale("隧道核心没有在运行（HTTP \(answer.status)）")
+                }
+            } else if let mirror {
+                if !mirrorFresh {
+                    markStale("隧道状态已过期（\(Int(mirrorAge ?? 0)) 秒没更新），扩展可能已停止")
+                } else if mirror.running {
+                    channel = "ok"
+                    if !mirror.statusBody.isEmpty { take(status: mirror.statusBody) }
+                    markFresh()
+                } else {
+                    markStale("隧道核心没有在运行"
+                        + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)"))
+                }
             } else {
-                channel = "拿不到隧道状态（消息和快照都没有）· \(SharedDirectory.diagnosis)"
+                markStale("拿不到隧道状态（消息和快照都没有）· \(SharedDirectory.diagnosis)")
             }
         } else if activeMode == "xray" {
             await measureTunnelDelay()
-            if let mirror = MirrorStore.read() {
-                channel = mirror.running ? "ok"
-                    : "隧道核心没有在运行" + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)")
-                if !mirror.logs.isEmpty { appendLog(mirror.logs) }
+            if let mirror {
+                if !mirrorFresh {
+                    markStale("隧道状态已过期（\(Int(mirrorAge ?? 0)) 秒没更新），扩展可能已停止")
+                } else if mirror.running {
+                    channel = "ok"
+                    markFresh()
+                } else {
+                    markStale("隧道核心没有在运行"
+                        + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)"))
+                }
+            } else if tunnelDelayMs != nil {
+                channel = "ok"
+                markFresh()
             } else {
-                channel = tunnelDelayMs == nil ? "扩展没有回应" : "ok"
+                markStale("扩展没有回应")
             }
         } else {
             channel = "不知道隧道是什么模式"
+        }
+        // 兜底：上面各分支都「成功」但状态其实很久没更新过（例如控制面
+        // 一直回旧缓存）时，按时间再判一次。
+        if connected, let last = lastStatusAt,
+           Date().timeIntervalSince(last) > Self.statusStaleAfter, !tunnelStale {
+            markStale("隧道状态已过期（\(Int(Date().timeIntervalSince(last))) 秒没更新）")
         }
         if let data = await send(TunnelRequest(op: "logs")) {
             appendLog(String(data: data, encoding: .utf8) ?? "")
@@ -515,11 +709,39 @@ final class TunnelManager: ObservableObject {
         }
     }
 
-    /// 扩展执行指令的回执：同一条只处理一次
+    /// 扩展执行指令的回执：同一条只处理一次。失败且正是等着验证的那条
+    /// 切换时，不等超时，立刻强制重启隧道按新节点重连。
     private func take(reply: CommandReply?) {
         guard let reply, reply.id != lastReplyID else { return }
         lastReplyID = reply.id
-        switchNotice = reply.ok ? nil : "切换失败：\(reply.text)"
+        if reply.ok {
+            switchNotice = nil
+        } else if let pending = pendingSwitch, pending.id == reply.id {
+            forceRestart(pending, why: "切换失败（\(reply.text)）")
+        } else {
+            switchNotice = "切换失败：\(reply.text)"
+        }
+    }
+
+    /// 无感切换没落地（回执失败/超时实际没变/状态过期）：断开旧隧道，
+    /// 按目标节点重新生成配置重连。connect() 自己会等旧隧道真正停下。
+    private func forceRestart(_ pending: (id: String, name: String, node: Node,
+                                          settings: Settings?, nodes: [Node],
+                                          groups: [NodeGroup]), why: String) {
+        pendingSwitch = nil
+        guard let settings = pending.settings else {
+            switchNotice = "\(why)，请断开后重新连接"
+            return
+        }
+        let node = pending.node
+        let nodes = pending.nodes
+        let groups = pending.groups
+        Task { @MainActor in
+            self.disconnect()
+            self.switchNotice = "\(why)，正在重启隧道切到 \(node.title)…"
+            _ = await self.waitDisconnected()
+            await self.connect(node: node, settings: settings, nodes: nodes, groups: groups)
+        }
     }
 
     /// 给节点测延迟。tsubasa 节点用核心的 relay probe（派生密钥要 64 MiB，只能在 App 进程里做）；
@@ -527,21 +749,58 @@ final class TunnelManager: ObservableObject {
     /// 能不能无感切换：tsubasa 隧道在跑，且目标节点在启动时的节点列表里。
     /// 普通节点（Xray 核心）没有热切换，只能重连。
     func canSwitchLive(to node: Node) -> Bool {
-        guard activeMode == "tsubasa", connected, let name = coreNodeNames[node.id] else { return false }
-        return !name.isEmpty
+        guard activeMode == "tsubasa", connected, !tunnelStale,
+              let name = coreNodeNames[node.id], !name.isEmpty else { return false }
+        // 节点在连接后被改过：核心里还是旧参数，无感切过去也不是现在这个节点
+        if let print = coreFingerprints[node.id], print != node.fingerprintKey { return false }
+        return true
     }
 
-    /// 无感切换当前节点：写一条指令，扩展 2 秒内执行 /switch。
-    /// 旧连接在旧节点上跑完，新连接走新节点，隧道不断。
-    /// 返回 false 表示这个节点不支持无感，调用方自己决定是否重连。
+    /// 切换当前节点。能无感就写指令并限时验证 liveActive 真的变成目标；
+    /// 状态已过期/核心无响应/节点改过/验证超时实际没变，一律强制重启隧道。
+    /// settings/nodes/groups 是重启重连要用的上下文，调用方传进来；
+    /// 没传时退回旧行为（返回 false 让调用方弹重连确认）。
+    /// 返回 false 表示没处理，调用方自己决定是否重连。
     @discardableResult
-    func switchLive(to node: Node) -> Bool {
-        guard let name = coreNodeNames[node.id] else { return false }
-        guard CommandStore.write(Command(id: UUID().uuidString, op: "switch", exit: name, lane: nil)) else {
-            switchNotice = "切换指令没写进去"
+    func switchLive(to node: Node, settings: Settings? = nil,
+                    nodes: [Node] = [], groups: [NodeGroup] = []) -> Bool {
+        guard connected else { return false }
+        let pending = (id: UUID().uuidString, name: coreNodeNames[node.id] ?? "",
+                       node: node, settings: settings, nodes: nodes, groups: groups)
+        // 隧道已死/状态过期：指令写进去也没人执行（或等它活过来被重放），
+        // 直接重启。实际≠选中且状态新鲜时先走无感，验证不过再重启。
+        if tunnelStale || activeMode != "tsubasa" || pending.name.isEmpty
+            || (coreFingerprints[node.id] != nil
+                && coreFingerprints[node.id] != node.fingerprintKey) {
+            if settings == nil { return false }
+            forceRestart(pending, why: tunnelStale ? "隧道无响应" : "当前隧道不能无感切换")
             return true
         }
+        guard CommandStore.write(Command(id: pending.id, op: "switch",
+                                         exit: pending.name, lane: nil)) else {
+            if settings == nil {
+                switchNotice = "切换指令没写进去"
+                return true
+            }
+            forceRestart(pending, why: "切换指令没写进去")
+            return true
+        }
+        pendingSwitch = pending
         switchNotice = "正在切到 \(node.title)…"
+        // 验证：6 秒内实际节点没变成目标（扩展挂起/指令丢了/核心切了个寂寞），
+        // 就强制重启，不再让 UI 选中新节点、实际一直停在旧节点还没网。
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard let waiting = self.pendingSwitch, waiting.id == pending.id else { return }
+            if self.connected && self.liveActive == waiting.name && !self.tunnelStale {
+                self.pendingSwitch = nil
+                self.switchNotice = nil
+            } else if self.connected {
+                self.forceRestart(waiting, why: "实际节点未切换")
+            } else {
+                self.pendingSwitch = nil
+            }
+        }
         return true
     }
 
@@ -549,6 +808,11 @@ final class TunnelManager: ObservableObject {
     @discardableResult
     func switchLane(groupName: String, to node: Node) -> Bool {
         guard activeMode == "tsubasa", let name = coreNodeNames[node.id] else { return false }
+        if tunnelStale {
+            // 别把指令写进死隧道等它以后重放
+            switchNotice = "隧道无响应，断开重连后再切分组"
+            return true
+        }
         let lane = laneTags[groupName] ?? laneTags.first { $0.key.lowercased() == groupName.lowercased() }?.value
         guard let lane else {
             switchNotice = "规则里没用到分组「\(groupName)」，不用切"
@@ -566,6 +830,10 @@ final class TunnelManager: ObservableObject {
     /// coreNodeNames 只在 connect() 里填过，App 重启 / 从别的 VPN 切回来时是空的，
     /// 那时点节点会被判成不支持无感切换（弹「断开并重连」）。
     func rebuildNames(nodes: [Node], groups: [NodeGroup], settings: Settings, active: Node?) {
+        // 先从 VPN 配置里读回连接时存的那套（准确）；读不到（旧版配置）
+        // 才现场重算兜底——重算以当前选中节点排第一，重名节点的后缀
+        // 可能和运行中的核心对不上，切换验证超时会走强制重启兜底。
+        adoptMode()
         guard activeMode == "tsubasa", let active, !nodes.isEmpty else { return }
         let plan = ConfigBuilder.resolveGroups(rules: [], groups: groups, nodes: nodes)
         let named = ConfigBuilder.coreNames(node: active, nodes: nodes, plan: plan.resolved)

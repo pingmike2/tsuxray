@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import TsuxrayCore
 import HevSocks5Tunnel
@@ -39,6 +40,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var tracePath: String?       // 一步一行的痕迹文件（崩溃/被杀也留得下）
     private var lastCommandID = ""      // 已经处理过的指令，别重复执行
     private var reply: CommandReply?
+    private var watchTicks = 0
+    private var sawHealthy = false      // 核心曾经健康过（死判定要先有这个前提）
+    private var unhealthyTicks = 0      // 连续多少次巡检核心全死/无会话
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSignature = ""
 
     // MARK: - 生命周期
 
@@ -53,6 +59,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         self.mode = mode
+        // 进程/实例可能被系统复用，上一会话的状态一律重置；
+        // 残留的切换指令清掉，绝不能在新隧道上重放切回旧节点。
+        stopping = false
+        reading = false
+        startSettled = false
+        lastCommandID = ""
+        reply = nil
+        watchTicks = 0
+        sawHealthy = false
+        unhealthyTicks = 0
+        CommandStore.clear()
         // 诊断落盘：Go 的 panic / fatal error 打在 stderr，重定向进 App Group
         if let dir = SharedDirectory.url {
             tsx_install_crash_handler(dir.appendingPathComponent("tunnel-crash.txt").path)
@@ -99,6 +116,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         reading = false
         watch?.cancel()
         watch = nil
+        heartbeat?.cancel()
+        heartbeat = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        // 清掉指令与快照：指令留着会被下个进程重放切回旧节点，
+        // 快照留着会被 App 当成活状态（running=true、actual=旧节点）。
+        CommandStore.clear()
+        MirrorStore.write(Mirror(
+            mode: mode, time: Date(), running: false, coreError: "", statusBody: "",
+            logs: "隧道已停止", messages: 0, reads: 0, writes: 0, reply: nil))
+        // completion 必须限时交还：TsuxrayStopTsubasa 内部等核心 goroutine
+        // 全部退出（<-done），核心卡死时它永远不返回——以前就这么扣着
+        // completion，系统不拆适配器/路由/DNS，整机没网，退 App 也没用，
+        // 只能重启手机。5 秒没停干净也先交还，系统拆掉隧道释放网络，
+        // 扩展进程随后会被系统终止。
+        let lock = NSLock()
+        var finished = false
+        func finish() {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            completionHandler()
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             if self.mode == "tsubasa" {
                 TsuxrayStopTsubasa()
@@ -106,7 +147,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 hev_socks5_tunnel_quit()
                 _ = TsuxrayStopXray()
             }
-            completionHandler()
+            finish()
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 5) {
+            tsx_trace(self.tracePath, "stopTunnel: 核心 5 秒没停干净，先交还 completion 释放网络")
+            finish()
         }
     }
 
@@ -117,10 +162,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // 换代重挂一次，平时 2 秒的巡检发现读包链断了也会补挂。
 
     override func sleep() async {
+        // 睡前落一份最新快照，App 醒来读到的至少是睡前那一刻的真状态
+        if reading && !stopping { mirror() }
     }
 
     override func wake() {
-        // fd 直喂之后读包在 Go 里，不用重新挂回调
+        // fd 直喂之后读包在 Go 里，不用重新挂回调；但长睡后 NAT/会话可能
+        // 已死、路径可能已换（Wi-Fi↔蜂窝）。醒来立刻执行积压指令并写
+        // 新快照，让 App 的过期判定和下面的死判定尽早拿到真状态，
+        // 而不是等巡检慢慢恢复、界面一直显示睡前的「已连接」。
+        guard reading && !stopping else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.runCommand()
+            self.mirror()
+        }
     }
 
     /// App 的问题：日志，以及 tsubasa 控制面（不出端口，进程内问）。
@@ -511,7 +566,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // MARK: - 包
 
     /// 把扩展此刻的情况写进 App Group，App 的消息送不到时读它
-    private func mirror() {
+    @discardableResult
+    private func mirror() -> String {
         countLock.lock()
         let counts = (messageCount, readCount, 0)
         countLock.unlock()
@@ -537,6 +593,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             statusBody: statusBody,
             logs: note(nil, read: true),
             messages: counts.0, reads: counts.1, writes: 0, reply: reply))
+        return statusBody
+    }
+
+    /// 核心数据面还活着吗。TsuxrayTsubasaRunning() 只是「cancel 闭包还在」，
+    /// 核心卡死/长睡后会话全死时它照样是 true——以前巡检只看它，
+    /// 于是显示已连接、流量全黑洞、永不自愈。看 /status 的真信号：
+    /// waiting（无会话）或全部 path dead = 数据面死了。
+    /// 返回 nil 表示 status 里没有足够信号（单 path 时 paths 不下发），不判死。
+    private func dataPlaneAlive(statusBody: String) -> Bool? {
+        guard let data = statusBody.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        if let waiting = json["waiting"] as? [String: Any],
+           (waiting["waiting"] as? Bool) == true {
+            return false
+        }
+        if let paths = json["paths"] as? [[String: Any]], !paths.isEmpty {
+            return paths.contains { ($0["dead"] as? Bool) != true }
+        }
+        // 有 active 节点且不在 waiting：至少会话层是通的
+        if let active = json["active"] as? String, !active.isEmpty { return true }
+        return nil
     }
 
     /// App 写进 App Group 的指令：换当前节点 / 换某个分组用的节点。
@@ -569,13 +647,42 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             self.runCommand()
-            self.mirror()
+            let statusBody = self.mirror()
             guard self.reading, !self.stopping else { return }
+            self.watchTicks += 1
+            // 心跳在启动成功后就被 cancel 了，它里面每 30 秒 ReleaseMemory
+            // 因此从来没在运行期执行过——长后台足迹只涨不还，被 jetsam 杀。
+            // 挪到巡检里：每 15 次（30 秒）还一次。
+            if self.watchTicks % 15 == 0 && self.mode == "tsubasa" {
+                TsuxrayReleaseMemory()
+            }
             if self.mode == "tsubasa" {
-                if TsuxrayTsubasaRunning() { return }
-                let why = TsuxrayTsubasaLastError()
-                self.reading = false
-                self.cancelTunnelWithError(self.problem(why.isEmpty ? "隧道已结束" : why))
+                if !TsuxrayTsubasaRunning() {
+                    let why = TsuxrayTsubasaLastError()
+                    self.reading = false
+                    self.cancelTunnelWithError(self.problem(why.isEmpty ? "隧道已结束" : why))
+                    return
+                }
+                // 数据面死判定：曾经健康过、之后连续约 90 秒无会话/全 path 死，
+                // 就主动 cancel——系统拆掉适配器/默认路由/DNS，手机网络先恢复，
+                // 而不是黑洞到用户重启手机。90 秒足够核心自己重连/换路径，
+                // 短暂抖动不会误杀；启动期没健康过之前不判（等它建会话）。
+                switch self.dataPlaneAlive(statusBody: statusBody) {
+                case .some(true):
+                    self.sawHealthy = true
+                    self.unhealthyTicks = 0
+                case .some(false):
+                    if self.sawHealthy {
+                        self.unhealthyTicks += 1
+                        if self.unhealthyTicks >= 45 {
+                            self.reading = false
+                            self.cancelTunnelWithError(self.problem(
+                                "隧道数据面已死（约 90 秒无会话），已断开释放网络，请重新连接"))
+                        }
+                    }
+                case .none:
+                    break
+                }
             } else {
                 if TsuxrayXrayRunning() { return }
                 self.reading = false
@@ -585,6 +692,28 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         timer.resume()
         watch = timer
+        // 路径变化（Wi-Fi↔蜂窝、IP 变化）：核心的 UDP socket/NAT 绑定在旧
+        // 路径上，长后台后最常见。变化时立刻巡检+写新快照，死判定计时
+        // 从变化点重新算，给核心留出在新路径上重建会话的时间。
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, self.reading, !self.stopping else { return }
+            let signature = "\(path.status)|"
+                + path.availableInterfaces.map { $0.name }.joined(separator: ",")
+            guard signature != self.lastPathSignature else { return }
+            let first = self.lastPathSignature.isEmpty
+            self.lastPathSignature = signature
+            if first { return }
+            self.note("网络路径变化：\(signature)")
+            self.unhealthyTicks = 0
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.runCommand()
+                self.mirror()
+            }
+        }
+        monitor.start(queue: .global(qos: .utility))
+        pathMonitor = monitor
         // App 写完切换指令会发 Darwin 通知，收到立刻执行，不用等下一个 2 秒
         // 轮询（之前切节点要卡最多 2 秒才动）。
         tsubasaTunnelProvider = self

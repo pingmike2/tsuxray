@@ -41,7 +41,7 @@ func init() {
 }
 
 // Version is this binding's version.
-func Version() string { return "0.3.8" }
+func Version() string { return "0.3.9" }
 
 // TsubasaVersion is the tunnel core's version.
 func TsubasaVersion() string { return yam.Version() }
@@ -55,7 +55,7 @@ type PacketFlow interface {
 
 // SetMemoryLimit tells the Go runtime to keep within megabytes. The system
 // stops a packet tunnel extension at about 50 MB.
-func SetMemoryLimit(megabytes int) { yam.SetMemoryLimit(megabytes) }
+func SetMemoryLimit(megabytes int) { debug.SetGCPercent(25); yam.SetMemoryLimit(megabytes) }
 
 // ReleaseMemory hands back to the system the pages Go has freed but is still
 // holding. SetMemoryLimit only makes the collector run earlier: the runtime
