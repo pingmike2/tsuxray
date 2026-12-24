@@ -192,16 +192,7 @@ enum ConfigBuilder {
         out += "mode = \"adapter\"\n"
         out += hopAndRateLines(activeNode)
         out += "tun-mtu = 1380\n"
-        // 同理：auto 落到核心要写成 faketcp-auto（relay 的 "auto"），写成 udp 就丢了
-        // 「UDP 丢包时切 faketcp」这层兜底。真正只有 udp 时才写 udp。
-        let transportValue: String
-        switch activeNode.transport {
-        case "tcp": transportValue = "tcp"
-        case "faketcp": transportValue = "faketcp"
-        case "faketcp-auto", "auto": transportValue = "faketcp-auto"
-        default: transportValue = "udp"
-        }
-        out += "transport = \"\(transportValue)\"\n"
+        out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
         out += "paths = \(max(1, min(8, activeNode.paths)))\n"
         // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一
         // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，

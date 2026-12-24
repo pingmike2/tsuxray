@@ -734,13 +734,7 @@ extension Node {
     var tsubasaCoreURI: String {
         let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
         var query: [String] = []
-        // 链接里的 auto 在官方是「UDP，丢包明显时改用 faketcp」；核心的 URI 解析器
-        // 白名单只有 udp/tcp/faketcp/faketcp-auto（没有 auto），所以 auto 要写成
-        // faketcp-auto —— 两者在 relay 里是同一个东西（relayTransportForYamabiko
-        // 把 faketcp-auto 映射成 "auto"）。以前 auto 不进 URI，核心默认成 udp，
-        // 等于把自动兜底丢了。
-        if transport == "auto" { query.append("transport=faketcp-auto") }
-        else if ["tcp", "faketcp", "faketcp-auto"].contains(transport) { query.append("transport=\(transport)") }
+        if ["tcp", "faketcp", "faketcp-auto"].contains(transport) { query.append("transport=\(transport)") }
         // look 开着时混淆不共用（核心也是这么定的），只发 look
         if !look.isEmpty, look != "none" {
             query.append("look=\(look)")
