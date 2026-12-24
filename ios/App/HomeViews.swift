@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var tunnel: TunnelManager
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -23,6 +24,18 @@ struct ContentView: View {
         .onChange(of: state.nodes) { _ in
             tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
                                 settings: state.settings, active: state.activeNode)
+        }
+        // 长时间后台回来：App 被挂起期间状态通知可能全错过，轮询也停过。
+        // 回前台重新 load 一次系统配置并立刻刷新，别拿后台前的状态当现在。
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                Task {
+                    await tunnel.load()
+                    tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
+                                        settings: state.settings, active: state.activeNode)
+                    await tunnel.refresh()
+                }
+            }
         }
     }
 }
@@ -71,7 +84,8 @@ struct HomeView: View {
                                 Button("\(node.title) ‹\(node.typeLabel)›") {
                                     state.activeNodeID = node.id
                                     if tunnel.connected {
-                                        if !tunnel.switchLive(to: node) {
+                                        if !tunnel.switchLive(to: node, settings: state.settings,
+                                                              nodes: state.nodes, groups: state.groups) {
                                             // 普通节点（Xray）没有热切换：只能重连
                                             switchedWhileConnected = node
                                         }
@@ -91,8 +105,11 @@ struct HomeView: View {
                     HStack {
                         Text("状态")
                         Spacer()
-                        Text(tunnel.connecting ? "连接中…" : tunnel.statusText)
-                            .foregroundColor(tunnel.connected ? .green : .secondary)
+                        // 系统说已连接但状态已过期/核心无响应：不能再显示绿色「已连接」
+                        Text(tunnel.connected && tunnel.tunnelStale ? "已连接（无响应）"
+                             : (tunnel.connecting ? "连接中…" : tunnel.statusText))
+                            .foregroundColor(tunnel.connected && tunnel.tunnelStale ? .red
+                                             : (tunnel.connected ? .green : .secondary))
                     }
                     if tunnel.connected && tunnel.bytesDown > 0 {
                         HStack {
@@ -198,7 +215,9 @@ struct HomeView: View {
                         let nodes = state.nodes
                         let groups = state.groups
                         Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            // 等旧隧道真正停下再连，固定 sleep 猜时间会撞上
+                            // 还没断开的 session，start 是空操作、实际还是旧节点
+                            _ = await tunnel.waitDisconnected()
                             await tunnel.connect(node: node, settings: settings,
                                                  nodes: nodes, groups: groups)
                         }
@@ -268,7 +287,9 @@ struct NodesView: View {
     /// 点卡片把这个节点设为当前节点。连着的时候：tsubasa 无感切换；普通节点才重连。
     private func select(_ node: Node) {
         state.activeNodeID = node.id
-        if tunnel.connected, !tunnel.switchLive(to: node) {
+        if tunnel.connected,
+           !tunnel.switchLive(to: node, settings: state.settings,
+                              nodes: state.nodes, groups: state.groups) {
             switchedWhileConnected = node
         }
     }
@@ -324,7 +345,7 @@ struct NodesView: View {
                         tunnel.disconnect()
                         let settings = state.settings
                         Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            _ = await tunnel.waitDisconnected()
                             await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups)
                         }
                     },

@@ -618,7 +618,7 @@ enum LinkCodec {
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
             let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
             node.transport = ["auto", "udp", "tcp", "faketcp", "faketcp-auto"].contains(transport) ? transport : "auto"
-            node.paths = max(1, min(16, Int(q["paths"] ?? "") ?? 4))
+            node.paths = max(1, min(8, Int(q["paths"] ?? "") ?? 4))
             let look = (q["look"] ?? "").lowercased()
             node.look = ["quic", "tls", "none"].contains(look) ? look : ""
             // look 节点的伪装域名：核心要求 look 必须带 sni，URI 里没有就直接拒绝整份配置
@@ -752,7 +752,7 @@ extension Node {
         if let ip = params["ip"], !ip.isEmpty {
             query.append("ip=\(ip.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ip)")
         }
-        query.append("paths=\(paths)")
+        query.append("paths=\(max(1, min(8, paths)))")
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
         return "tsubasa://\(credential)@\(endpoint)"
             + (query.isEmpty ? "" : "?" + query.joined(separator: "&")) + "#\(hash)"
@@ -765,7 +765,7 @@ extension Node {
         case "tsubasa":
             let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
             var out = "tsubasa://\(credential)@\(endpoint)?fec=\(fec ? 1 : 0)&obfs=\(obfs ? 1 : 0)"
-                + "&transport=\(transport)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(paths)"
+                + "&transport=\(transport)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(max(1, min(8, paths)))"
             if !look.isEmpty { out += "&look=\(look)" }
             if !via.isEmpty { out += "&via=\(via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via)" }
             if !hop.isEmpty { out += "&hop=\(hop)" }

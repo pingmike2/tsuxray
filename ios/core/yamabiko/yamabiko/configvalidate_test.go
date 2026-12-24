@@ -167,6 +167,32 @@ socks-listen = "127.0.0.1:1080"
 	}
 }
 
+func TestExampleConfigsValidate(t *testing.T) {
+	t.Setenv("TSUBASA_PASSWORD", "")
+	for _, path := range []string{"../../yamabiko.example.toml", "../../deploy/yamabiko.toml.example", "../../deploy/yamabiko-lanes.toml.example"} {
+		t.Run(path, func(t *testing.T) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := conf.Parse(b)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if err := validateYamabikoDoc(d); err != nil {
+				t.Fatalf("semantic validation: %v", err)
+			}
+			if path == "../../yamabiko.example.toml" { // copied on every system, some of which have no routing by application
+				addrRules, _ := splitRules(d.Strs("route.rules"))
+				if p, err := appPolicy(d, addrRules); err != nil || !p.Empty() {
+					t.Fatalf("it asks for routing by application (%v)", err)
+				}
+			}
+		})
+	}
+}
+
+// [apps] turned off is off, also beside an address rule, which needs no [apps].
 func TestAppsTurnedOffHaveNoSay(t *testing.T) {
 	for on, want := range map[string]approute.Bucket{"true": approute.Direct, "false": approute.Proxy} {
 		d, err := conf.Parse([]byte("[apps]\nenabled = " + on + "\ndirect = [\"game.exe\"]\n"))

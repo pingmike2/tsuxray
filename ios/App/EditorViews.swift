@@ -54,7 +54,7 @@ struct NodeEditorView: View {
                         Picker("传输", selection: $node.transport) {
                             ForEach(transports, id: \.self) { Text($0).tag($0) }
                         }
-                        Stepper("多路径 paths: \(node.paths)", value: $node.paths, in: 1...16)
+                        Stepper("多路径 paths: \(node.paths)", value: $node.paths, in: 1...8)
                     }
                     Section(
                         header: Text("rc.3 / 300.04 服务端"),
@@ -195,7 +195,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
 
-                Section(header: Text("多路径并发")) { Stepper("paths: \(state.activeNode?.paths ?? 4)", value: Binding(get:{state.activeNode?.paths ?? 4}, set:{v in if let id=state.activeNodeID, let i=state.nodes.firstIndex(where:{$0.id==id}){state.nodes[i].paths=v}}), in: 1...16) }
+                Section(header: Text("多路径并发")) { Stepper("paths: \(state.activeNode?.paths ?? 4)", value: Binding(get:{state.activeNode?.paths ?? 4}, set:{v in if let id=state.activeNodeID, let i=state.nodes.firstIndex(where:{$0.id==id}){state.nodes[i].paths=v}}), in: 1...8) }
                 Section(header: Text("IPv6")) {
                     Picker("IPv6", selection: $state.settings.ipv6Mode) {
                         ForEach(0..<Settings.ipv6Modes.count, id: \.self) {

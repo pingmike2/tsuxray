@@ -9,9 +9,15 @@ enum Shared {
     static let xrayKey = "xrayJSON"        // Xray 的 JSON 配置
     static let socksPortKey = "socksPort"  // Xray SOCKS 入站端口
     static let assetsKey = "assets"        // geoip.dat / geosite.dat 所在目录
+    // 本次连接生成配置时的节点名映射（节点 id 字符串 → 核心里的名字）与分组 lane。
+    // App 被杀/重启后靠它恢复「实际节点」对照；现场按当前选中节点重算名字，
+    // 重名节点的 #2 后缀顺序会和运行中的核心对不上，切换就会切错/切不动。
+    static let coreNamesKey = "coreNames"          // [String: String]
+    static let laneTagsKey = "laneTags"            // [String: String] 分组名 → lane
+    static let fingerprintsKey = "fingerprints"    // [String: String] 节点 id → 指纹
 
     /// 系统给扩展的内存上限约 50 MB，Go 运行时压在这里面。
-    static let memoryLimitMB = 24
+    static let memoryLimitMB = 18
 
     static let tunnelBundleID = "cc.bgb.tsuxray.tunnel"
 }
@@ -152,13 +158,15 @@ enum SharedDirectory {
         return try? Data(contentsOf: dir.appendingPathComponent(name))
     }
 
-    /// 写完之后把文件标成「锁屏后读不到」（NSFileProtectionComplete）。
-    /// 官方 yamabiko 的 iOS 端把带密码的配置文本就这么存（.completeFileProtection）。
-    /// 我们的共享文件（状态快照/指令/规则缓存）也加上：锁屏期间扩展写不进去
-    /// （写失败被 try? 吞掉，不影响隧道本身），解锁后 2 秒内的下一次刷新就恢复。
+    /// 文件保护用 completeUntilFirstUserAuthentication，不能用 complete：
+    /// complete 在锁屏期间连扩展自己都读/写不了——快照停在锁屏前那一刻、
+    /// 切换指令扩展读不到，App 回来就把旧快照当活状态（实际节点还是上一个、
+    /// 显示已连接其实早死了）。untilFirstUserAuthentication 开机解锁一次后
+    /// 锁屏也能读写，扩展后台巡检/执行指令不受影响。
     static func protect(_ url: URL) {
-        try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
-                                               ofItemAtPath: url.path)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: url.path)
     }
 
     static func path(_ name: String) -> String? {
@@ -182,6 +190,13 @@ enum MirrorStore {
     static func read() -> Mirror? {
         guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Mirror.self, from: data)
+    }
+
+    /// 断开/新连接前清掉：旧快照留着会被当成新会话的活状态读（running=true、
+    /// actual=上一个节点），这正是「切了节点实际还是上一个」的来源之一。
+    static func clear() {
+        guard let url = fileURL else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
@@ -217,6 +232,14 @@ enum CommandStore {
     static func read() -> Command? {
         guard let url = fileURL, let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(Command.self, from: data)
+    }
+
+    /// 指令文件必须在断开和每次新连接前清掉：扩展的去重 id 只记在进程内存里，
+    /// 新进程 lastCommandID 是空的，残留的旧指令会在新隧道起来后被当新指令
+    /// 重放——用户选了新节点，核心却被旧指令切回上一个节点。
+    static func clear() {
+        guard let url = fileURL else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 }
 

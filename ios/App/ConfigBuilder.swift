@@ -193,8 +193,8 @@ enum ConfigBuilder {
         out += hopAndRateLines(activeNode)
         out += "tun-mtu = 1380\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
-        out += "paths = \(max(1, min(16, activeNode.paths)))\n"
-        // conn-window 不写：核心按内存上限（SetMemoryLimit 24MB）的四分之一
+        out += "paths = \(max(1, min(8, activeNode.paths)))\n"
+        // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一
         // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，
         // 在 50MB 扩展额度里容易被 jetsam 杀。reorder 同理用核心默认
         // （开、等 40ms、深 256），配置里不写。
@@ -204,7 +204,7 @@ enum ConfigBuilder {
         // fec target 是用户手填的字符串：解析不出或超出核心认的 [0, 1) 就退回默认，
         // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
         let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
-        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(fecTarget)\n"
+        out += "\nreorder-depth = 64\nconn-window = \"3M\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\ntarget = \(fecTarget)\n"
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
         // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
