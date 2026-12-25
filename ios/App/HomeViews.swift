@@ -47,6 +47,8 @@ struct HomeView: View {
     @EnvironmentObject var tunnel: TunnelManager
     @State private var showLog = false
     @State private var switchedWhileConnected: Node?
+    @State private var speedTesting = false
+    @State private var speedResult = ""
 
     var body: some View {
         NavigationView {
@@ -160,6 +162,20 @@ struct HomeView: View {
                                 .font(.system(.footnote, design: .monospaced))
                         }
                     }
+                    if tunnel.connected && tunnel.lossPct > 1, let node = state.activeNode,
+                       node.isTsubasa, !node.cc, state.settings.autoCC {
+                        Button("丢包 \(String(format: "%.1f", tunnel.lossPct))%：开 Copa 并重连") {
+                            applyCC(node)
+                        }
+                        .font(.footnote)
+                    }
+                    if tunnel.connected {
+                        Button(speedTesting ? "测速中…" : "测速（下载 10 MB）") { runSpeedTest() }
+                            .disabled(speedTesting)
+                        if !speedResult.isEmpty {
+                            Text(speedResult).font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
                     Button(action: toggle) {
                         HStack {
                             Spacer()
@@ -239,6 +255,45 @@ struct HomeView: View {
         guard let node = state.activeNode else { return }
         let settings = state.settings
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
+    }
+
+    /// 丢包高时一键开 Copa：改节点 → 重连生效。
+    private func applyCC(_ node: Node) {
+        var copy = node
+        copy.cc = true
+        state.update(copy)
+        if tunnel.connected { tunnel.disconnect() }
+        Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await tunnel.connect(node: copy, settings: state.settings, nodes: state.nodes, groups: state.groups)
+        }
+    }
+
+    /// 走当前隧道下载 10MB 测真实速度（在 App 里跑，流量本来就过 VPN）。
+    private func runSpeedTest() {
+        speedTesting = true
+        speedResult = ""
+        guard let url = URL(string: "https://speed.cloudflare.com/__down?bytes=10000000") else {
+            speedTesting = false
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let start = Date()
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            DispatchQueue.main.async {
+                let dt = Date().timeIntervalSince(start)
+                if let d = data, dt > 0 {
+                    speedResult = String(format: "实测 %.2f MB/s（%.1f Mbps）",
+                                         Double(d.count) / dt / 1_048_576,
+                                         Double(d.count) * 8 / dt / 1_000_000)
+                } else {
+                    speedResult = "测速失败：\(err?.localizedDescription ?? "超时")"
+                }
+                speedTesting = false
+            }
+        }.resume()
     }
 
     private func rate(_ value: Int64) -> String { bytes(value) }

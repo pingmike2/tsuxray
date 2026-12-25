@@ -653,7 +653,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // 心跳在启动成功后就被 cancel 了，它里面每 30 秒 ReleaseMemory
             // 因此从来没在运行期执行过——长后台足迹只涨不还，被 jetsam 杀。
             // 挪到巡检里：每 15 次（30 秒）还一次。
-            if self.watchTicks % 15 == 0 && self.mode == "tsubasa" {
+            // 只在足迹超过 16MB 时才还给系统：以前每 30 秒无条件 ReleaseMemory，
+            // 长期跑下来白耗电。水位以下就不动它。
+            if self.watchTicks % 15 == 0 && self.mode == "tsubasa" && tsx_footprint() > 16 << 20 {
                 TsuxrayReleaseMemory()
             }
             if self.mode == "tsubasa" {
@@ -766,7 +768,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         beatCount += 1
         // 每 30 秒把 Go 已经释放但还攥着的页还给系统：扩展是按足迹（不是堆）
         // 被 jetsam 杀的，光设 GOMEMLIMIT 不够。
-        if beatCount % 15 == 0 && mode == "tsubasa" { TsuxrayReleaseMemory() }
+        if beatCount % 15 == 0 && mode == "tsubasa" && tsx_footprint() > 16 << 20 { TsuxrayReleaseMemory() }
         // 心跳只进 trace（一行追加，很轻）：每秒一行「阶段 + 可用内存 + 真实足迹」，
         // 进程被系统按内存上限杀掉时，这是最后留下的证据。
         tsx_trace(tracePath, "beat「\(phase)」\(seconds)s 可用\(tsx_available_memory() / 1048576)MB 足迹\(tsx_footprint() / 1048576)MB")

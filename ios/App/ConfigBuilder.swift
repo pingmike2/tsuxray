@@ -196,7 +196,12 @@ enum ConfigBuilder {
         // 1280 留足余量，小包网页不受影响。
         out += "tun-mtu = 1280\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
-        out += "paths = \(max(1, min(8, activeNode.paths)))\n"
+        // 按设备物理内存挑一档：3GB 的 iPhone 上 8 路 + 3M 窗口白占扩展那 50MB 额度，
+        // 6GB 以上则反过来嫌小。中等内存保持原值。
+        let memGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let maxPaths = memGB >= 6 ? 8 : (memGB >= 4 ? 4 : 2)
+        let connWindow = memGB >= 6 ? "6M" : (memGB >= 4 ? "3M" : "1M")
+        out += "paths = \(max(1, min(maxPaths, activeNode.paths)))\n"
         // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一
         // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，
         // 在 50MB 扩展额度里容易被 jetsam 杀。reorder 同理用核心默认
@@ -207,7 +212,7 @@ enum ConfigBuilder {
         // fec target 是用户手填的字符串：解析不出或超出核心认的 [0, 1) 就退回默认，
         // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
         let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
-        out += "\nreorder-depth = 64\nconn-window = \"3M\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\ntarget = \(fecTarget)\n"
+        out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\ntarget = \(fecTarget)\n"
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
         // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
@@ -376,6 +381,11 @@ enum ConfigBuilder {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
+        // 视频类 app 默认先试 QUIC（UDP/443）。隧道里 UDP 走用户态栈、不参与 streams
+        // 的重传/窗口那套，实测比 TCP 慢一截。拒掉 443 的 UDP，逼它们回落到 TCP。
+        if settings.blockUDP443 {
+            out.append(["type": "field", "network": "udp", "port": "443", "outboundTag": "block"])
+        }
         // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
         if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])

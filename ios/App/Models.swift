@@ -105,6 +105,8 @@ struct Settings: Codable {
     var fecTarget: String = "0.0005"
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
     var providers: [RuleProvider] = []   // Clash rule-providers
+    var blockUDP443: Bool = true // 拒 UDP/443（QUIC）逼应用回 TCP 走 streams（Xray 路径）
+    var autoCC: Bool = true      // 看丢包给提示：点一下开 Copa 并重连
 
     static let ruleModes = ["国内直连", "全局代理", "全局直连"]
     static let ipv6Modes = ["自动 (逼回 IPv4)", "禁止 (全部逼回 IPv4)", "允许 (直连)",
@@ -113,7 +115,8 @@ struct Settings: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, logLevel, providers
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, logLevel, providers,
+             blockUDP443, autoCC
     }
 
     // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
@@ -127,6 +130,8 @@ struct Settings: Codable {
         fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
         logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
         providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
+        blockUDP443 = try c.decodeIfPresent(Bool.self, forKey: .blockUDP443) ?? true
+        autoCC = try c.decodeIfPresent(Bool.self, forKey: .autoCC) ?? true
     }
 }
 

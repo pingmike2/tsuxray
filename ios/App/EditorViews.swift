@@ -229,6 +229,12 @@ struct SettingsView: View {
                         .keyboardType(.decimalPad)
                 }
 
+                Section(header: Text("连接优化")) {
+                    Toggle("拒绝 UDP/443（逼应用回 TCP 走 streams，普通节点）",
+                           isOn: $state.settings.blockUDP443)
+                    Toggle("丢包时提示开 Copa", isOn: $state.settings.autoCC)
+                }
+
                 Section(header: Text("分流诊断")) {
                     NavigationLink("看域名走了哪条路（抖音/短剧慢先查这里）") {
                         DiagnosticsView()
