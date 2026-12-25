@@ -3,10 +3,21 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.3.9` → `TsuXray.ipa`。
+下载：Releases 里的 `ios-v0.4.0` → `TsuXray.ipa`。
 
-当前版本 **0.3.9 / build 17**，隧道核心跟上上游 **tsubasa 310.34**，Xray 跟到 **26.12.22**
+当前版本 **0.4.0 / build 18**，隧道核心跟上上游 **tsubasa 310.34**，Xray 跟到 **26.12.22**
 （`github.com/xtls/libxray` `v1.261222.0`）。
+
+## 0.4.0 加的优化
+
+- 设置里「拒绝 UDP/443」默认开：Xray 路径加一条 `network=udp, port=443 → block` 规则，
+  逼视频类 app 从 QUIC 回落 TCP（隧道里 UDP 走用户态栈、不走 streams 那套重传）。
+  yamabiko 适配器路径没有 block 动作，这个开关对 tsubasa 节点不生效。
+- `conn-window` 与 `paths` 上限按设备物理内存取档（≥6GB→6M/8 路，≥4GB→3M/4 路，否则 1M/2 路）。
+- 心跳里的 `ReleaseMemory` 改成足迹 > 16MB 才做，别长期白耗电。
+- 主页加「测速（下载 10 MB）」按钮和「丢包 x%：开 Copa 并重连」提示。
+- DNS 缓存沿用已有的：Xray 侧 `serveStale` + `serveExpiredTTL=3600`，
+  tsubasa 侧是 yamabiko 的 names 缓存（跨重启保留），没再加一层。
 
 ## 与安卓版的结构对应
 
