@@ -191,7 +191,10 @@ enum ConfigBuilder {
         // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
         out += "mode = \"adapter\"\n"
         out += hopAndRateLines(activeNode)
-        out += "tun-mtu = 1380\n"
+        // 1280：warp 路径 PMTU 实测 1400（内含 60 字节 WG 开销），
+        // 1380 的隧道包 + 60 > 1400 会被 DF 丢，大包（视频）就断；
+        // 1280 留足余量，小包网页不受影响。
+        out += "tun-mtu = 1280\n"
         out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
         out += "paths = \(max(1, min(8, activeNode.paths)))\n"
         // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一

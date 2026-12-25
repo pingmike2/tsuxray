@@ -333,7 +333,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
-        settings.mtu = NSNumber(value: 1380)
+        settings.mtu = NSNumber(value: 1280)  // 与核心 tun-mtu 对齐（warp 路径 PMTU 1400）
 
         // 回调不一定回来（Apple 的 setTunnelNetworkSettings 在某些情况下不调
         // completionHandler）——卡在这里就没有任何日志、没有任何错误，连接直接
