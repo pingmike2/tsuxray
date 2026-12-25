@@ -190,6 +190,11 @@ enum ConfigBuilder {
         // 310.34 新键 mode：显式写 adapter，免得 socks-listen 之类残留键把
         // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
         out += "mode = \"adapter\"\n"
+        // 系统 DNS：核心默认塞 1.1.1.1 / 8.8.8.8 给系统，国内站点会被解析到海外 CDN
+        // 边缘，虽然直连但很慢（这也是「国内直连不如 Loon」的来源）。国内直连模式下
+        // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
+        let dnsList = settings.ruleMode == 0 ? ["223.5.5.5", "119.29.29.29"] : ["1.1.1.1", "8.8.8.8"]
+        out += "dns = [\(dnsList.map { "\"\($0)\"" }.joined(separator: ", "))]\n"
         out += hopAndRateLines(activeNode)
         // 1280：warp 路径 PMTU 实测 1400（内含 60 字节 WG 开销），
         // 1380 的隧道包 + 60 > 1400 会被 DF 丢，大包（视频）就断；
