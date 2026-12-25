@@ -17,17 +17,14 @@ CI（`.github/workflows/ios.yml`）在 macOS runner 上编出无签名 IPA 并�
 ## 功能
 
 - 双模式：tsubasa 集成 TUN 直喂；普通节点 Xray + hev TUN
-- 规则：国内 IP + 私有网段直连、其余走隧道，国外黑名单强制隧道；手动分流规则优先于三档与智能 DNS
+- 规则：国内 IP + 私有网段直连、其余走隧道，国外黑名单强制隧道；手动分流规则优先于三档
 - 节点导入导出：tsubasa / VLESS / VMess / Trojan / Shadowsocks / SOCKS，粘贴、剪贴板、订阅批量导入
 - tsubasa 链接格式：`tsubasa://服务器:端口?password=密码&fec=1&obfs=1&transport=auto&cc=0#备注`
 - 每隧道节点独立 FEC / 混淆 obfs / 传输方式（auto / udp / tcp）/ Copa 拥塞控制开关（默认关）
 - 多路径 paths：客户端多个源端口连服务端同一端口，主页显示各轨道状态、RTT、丢包
 - 主页显示速度、丢包、补回、延迟，及隧道实际 UDP / TCP 回退状态
 - IPv6：可设「隧道内 IPv6」让 v6 流量走隧道
-- 集成核心可下载替换，校验失败回退内置版
-- 本地/WebDAV 备份恢复（含节点密码勿分享）
-- 每 30 秒释放内存，隧道长连接保活
-- 手动开启自动清旧缓存防旧配置污染，节点/规则/设置保留
+- 核心内存上限 18MB + 定期 ReleaseMemory，长连接自动重连
 - Streams 默认开（TCP 绕 FEC 走 streams 重传，服务端须对齐）
 
 ## tsubasa 协议服务端

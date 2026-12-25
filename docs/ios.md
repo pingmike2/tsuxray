@@ -3,7 +3,10 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.1.9` → `TsuXray.ipa`。
+下载：Releases 里的 `ios-v0.3.9` → `TsuXray.ipa`。
+
+当前版本 **0.3.9 / build 17**，隧道核心跟上上游 **tsubasa 310.34**，Xray 跟到 **26.12.22**
+（`github.com/xtls/libxray` `v1.261222.0`）。
 
 ## 与安卓版的结构对应
 
@@ -30,20 +33,40 @@ Xray 与 yamabiko 各自都是独立编译的 Go 运行时，libXray 的 README 
 - 安卓版写的 TOML 里有 `[android]`、`control-token`、`sni` 这些 bigcow666 fork 私有键，
   上游 `configvalidate` 会报 unknown config key。iOS 这边改用上游认的写法：
   `[route] ipv6 / china-direct / rules`、`tcp-sni`，不写 `sni`、不写 `control`。
+- 配置里显式写 `mode = "adapter"`，免得 `socks-listen` 之类的残留键把适配器模式误判成代理模式。
 - 上游适配器模式里 `transport` 只认 `udp` / `tcp`（没有 `auto`）：节点是 `auto` 时写成 `udp`。
+  （之前试过把 `auto` 折成 `faketcp-auto`，iOS 扩展没有原始 socket 权限，**全部节点连不上**，已回滚。）
 - 密码密钥派生（Argon2 要 64 MiB）在 App 进程做，`providerConfiguration["keys"]` 交给扩展；
   扩展里只调 `TsuxrayPrimeTsubasaKeys`。扩展内存上限约 50 MB，Go 运行时压到 32 MB。
-- 上游没有的东西：节点列表/导入导出/订阅/手动分流规则/DNS 自定义，同时给两个核心用。
+- 上游没有的东西：节点列表/导入导出/订阅/手动分流规则/DNS 自定义/分组，同时给两个核心用。
+
+## 适配器模式这一路的细节（踩过的坑）
+
+- **IPv6 全兜底**：`PacketTunnelProvider.ipv6Route(in:)` —— 只要 `route.ipv6 != "direct"`，
+  就配 `NEIPv6Settings` + `::/0`；没有 v6 段时用占位 `fd79:616d:6162::2`。否则系统侧
+  只给 IPv4 路由，v6 就漏出去/直连了。
+- **tun-mtu = 1280**（`ConfigBuilder` 与 `settings.mtu` 两处必须一致）。默认的 1380 在
+  走 warp 的机器上会碎：warp 网卡 MTU 1400，1380 + WireGuard ~60 = 1440 > 1400，带 DF
+  的大包被丢 —— 网页等小请求正常，视频/大文件断流。实测 warp PMTU 1400（1372 通、
+  1400 不通）。服务端也要 `-tun-mtu 1280`（已向上游 s.sh 提 PR）。
+- **文件保护**：共享目录写文件设 `.completeUntilFirstUserAuthentication`
+  （`SharedDirectory.protect`）；别用 `.complete`，锁屏时扩展自己读不到。
+- **内存**：`memoryLimitMB = 18`、GOGC 25、`reorder-depth = 64`、`conn-window = 3M`、
+  FEC `gen = 8`、并发 8；`TsuxrayReleaseMemory()` 在心跳里定期调（30 秒 / 15 拍）。
+- **长连接/重连**：`NWPathMonitor` 连续 90 秒拿不到候选就主动断开重连；`stopTunnel`
+  5 秒超时；切节点时验证没落地就强制重启隧道（状态加时间戳，防过期状态）。
 
 ## 已知限制（诚实清单）
 
-- 没有在真机上跑过，只验证到：Go 核心在本机跑通（见 `ios/core/*_test.go`，真 relay 服务器
-  + 真 SOCKS 请求）、CI 编出 IPA、`ldid` 给主二进制和扩展各签上了带
-  `packet-tunnel-provider` 的 entitlements。
+- **真机已跑通**：TrollStore 与个人证书自签两种装法都装过、能连上节点；Go 核心另有
+  本机测试（`ios/core/*_test.go`，真 relay 服务器 + 真 SOCKS 请求）、CI 出 IPA。
 - 无签名包只适合 TrollStore / 越狱设备；正常签名的 IPA 需要你自己的开发者证书
   （两个 target 都要 Network Extensions capability，扩展 bundle id 必须是主 App 的 `.tunnel`）。
-- 安卓那套「智能 DNS」「IPv6 改写 v4rewrite」「UDP443 拒绝」「分应用」，以及核心热替换、
-  WebDAV 备份，iOS 版没做。
+- `transport=auto` 在 iOS 单节点写法下仍被折叠成 `udp`。
+- yamabiko 适配器模式下 `IP-CIDR` 规则只能指 `direct`，`/switch` 对 cidr 需要重启；
+  yamabiko 不支持 `geosite` / `geoip`；Xray 无热切。
+- 安卓那套「智能 DNS」「IPv6 改写 v4rewrite」「UDP443 拒绝」「分应用」、核心热替换、
+  WebDAV 备份，iOS 版没做（本地备份也没有）。
 - Xray 路的 DNS：设备侧解到 `1.1.1.1`，由 Xray 的 dns 段按 geosite 分国内/国外解析；
   IPv6 默认 block（设置里可改成允许）。
 - 「全局直连」模式下不启动 VPN（App 侧直接不连）。
@@ -60,10 +83,12 @@ XRAY_GEO_DIR=/path/to/geo go test ./...    # 额外验证 Swift 生成的 Xray J
 
 `validate_test.go` 里的两份配置是**照 Swift 的 `ConfigBuilder` 逐字抄的**，改
 `ConfigBuilder` 的输出时请同步改它，否则核心报 unknown key 只能在 CI 里发现。
+各 PR 带来的上游测试里读仓库根示例配置的 `TestExampleConfigsValidate` 已删（iOS fork 没有那个文件）。
 
-Swift 侧只能在 CI 编（`macos-15-intel`，`xcodegen` + `xcodebuild CODE_SIGNING_ALLOWED=NO`），
-`Frameworks/TsuxrayCore.xcframework` 由 `gomobile bind` 现编，hev-socks5-tunnel 用
-Tun2SocksKit 5.20.0 的 `HevSocks5Tunnel.xcframework`（纯 C，没有 Go 运行时）。
+Swift 侧只能在 CI 编（`macos-15-intel`，`xcodegen` + `xcodebuild CODE_SIGNING_ALLOWED=NO`，
+`ldid_macosx_x86_64` 签名），`Frameworks/TsuxrayCore.xcframework` 由 `gomobile bind` 现编，
+hev-socks5-tunnel 用 Tun2SocksKit 5.20.0 的 `HevSocks5Tunnel.xcframework`（纯 C，没有 Go 运行时）。
+arm64 的 `macos-15` runner 试过，抢不到机器，退回 intel 档。
 
 ## 分组（Clash 策略组）
 
