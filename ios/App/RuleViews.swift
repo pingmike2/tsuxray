@@ -36,7 +36,7 @@ struct RulesView: View {
 
             Section(
                 header: Text("在线规则（Clash rule-providers）"),
-                footer: Text("单条规则上限 \(RuleExpander.maxPerProvider) 条、总数 \(RuleExpander.maxTotal) 条（扩展内存有限）。")
+                footer: Text("连接时自动更新（失败用本地缓存），也可点上面手动拉取。单条上限 \(RuleExpander.maxPerProvider) 条、总数 \(RuleExpander.maxTotal) 条（扩展内存有限）。")
             ) {
                 ForEach(state.settings.providers) { provider in
                     Button {
@@ -70,7 +70,7 @@ struct RulesView: View {
             }
 
             Section(header: Text("预设")) {
-                Button("套用 Loyalsoldier/clash-rules（推荐）") { applyPreset() }
+                Button("套用在线分组规则（推荐）") { applyPreset() }
                 Button("清空规则") { state.settings.manualRules = "" }
             }
 
@@ -91,28 +91,13 @@ struct RulesView: View {
         return formatter.string(from: date)
     }
 
-    /// Loyalsoldier/clash-rules 的规则表：reject(6MB) / direct(2MB) / proxy(0.6MB)
-    /// 太大，手机内存装不下，默认只放小的四张 + geosite 广告拦截。
+    /// 在线分组规则（ryty1/tsuxray rules/groups/）：全球拦截/直连/油管/
+    /// 电报/TikTok 等分组表，策略组在「分组」页选节点。
     private func applyPreset() {
-        let base = "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release/"
-        state.settings.providers = [
-            RuleProvider(name: "apple", url: base + "apple.txt", behavior: "domain"),
-            RuleProvider(name: "icloud", url: base + "icloud.txt", behavior: "domain"),
-            RuleProvider(name: "lancidr", url: base + "lancidr.txt", behavior: "ipcidr"),
-            RuleProvider(name: "cncidr", url: base + "cncidr.txt", behavior: "ipcidr"),
-        ]
-        state.settings.manualRules = """
-        # Loyalsoldier/clash-rules 精简版（reject / direct / proxy 三张表超过 iOS 版上限，先不装）
-        RULE-SET,apple,DIRECT
-        RULE-SET,icloud,DIRECT
-        RULE-SET,lancidr,DIRECT
-        RULE-SET,cncidr,DIRECT
-        GEOSITE,category-ads-all,REJECT
-        GEOSITE,cn,DIRECT
-        GEOIP,cn,DIRECT
-        MATCH,PROXY
-        """
-        message = "已套用 Loyalsoldier 规则，正在下载在线规则…"
+        state.settings.providers = OnlineRuleGroups.providers
+        state.settings.manualRules = OnlineRuleGroups.manualRules
+        state.seedOnlineGroups()
+        message = "已套用在线分组规则，正在拉取…"
         updateAll()
     }
 

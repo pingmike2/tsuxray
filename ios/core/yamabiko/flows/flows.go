@@ -99,6 +99,23 @@ func (b *Book) Look() []*Flow {
 	return append(out, b.failed...)
 }
 
+// OpenByLane counts the connections open now by the lane that sent them
+// (TsuXray local patch); the default lane's are left out.
+func (b *Book) OpenByLane() map[string]int {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	counts := map[string]int{}
+	for f := range b.open {
+		if lane := f.Way().Lane; lane != "" {
+			counts[lane]++
+		}
+	}
+	return counts
+}
+
 // Cut closes the connections which says, so that who had one opens another,
 // and counts them.
 func (b *Book) Cut(which func(*Flow) bool) int {

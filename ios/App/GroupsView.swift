@@ -67,7 +67,8 @@ struct GroupsView: View {
     }
 
     private func summary(_ group: NodeGroup) -> String {
-        let current = group.selectedNode(in: state.nodes)?.title ?? "未选节点"
+        let current = group.useDirect == true ? "直连"
+            : (group.selectedNode(in: state.nodes)?.title ?? "未选节点")
         var text = "用 \(current) · \(group.nodeIDs.count) 个节点"
         if let tag = laneTag(group) {
             if let ms = tunnel.laneRtt[tag] { text += " · \(ms) ms" }
@@ -124,8 +125,20 @@ struct GroupEditor: View {
                 if members.isEmpty {
                     Text("先在上面勾选节点").foregroundColor(.secondary)
                 }
+                Button {
+                    group.useDirect = true
+                } label: {
+                    HStack {
+                        Text("直连")
+                        Spacer()
+                        if group.useDirect == true {
+                            Image(systemName: "checkmark").foregroundColor(.accentColor)
+                        }
+                    }
+                }
                 ForEach(members) { node in
                     Button {
+                        group.useDirect = false
                         group.selectedNodeID = node.id
                         // 连着的时候立刻无感切换（tsubasa）；隧道会把这个组的新连接走到新节点
                         if tunnel.connected {
@@ -135,7 +148,7 @@ struct GroupEditor: View {
                         HStack {
                             Text(node.title)
                             Spacer()
-                            if group.selectedNodeID == node.id {
+                            if group.useDirect != true && group.selectedNodeID == node.id {
                                 Image(systemName: "checkmark").foregroundColor(.accentColor)
                             }
                         }

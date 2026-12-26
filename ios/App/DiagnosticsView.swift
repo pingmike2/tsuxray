@@ -3,10 +3,11 @@ import SwiftUI
 /// 分流诊断：直接问核心的 /names 与 /names/try（官方 docs/routing.md 里那两页）。
 ///
 /// 规则到底把某个域名判成了直连还是隧道，以前只能靠猜。核心的 /names 给出
-/// 最近被问过的域名、各自走了哪条路、是哪条规则（或 probe）定的；/names/try
+/// 最近被问过的域名、各自走了哪条路、是哪条规则（或检查出口）定的；/names/try
 /// 可以单独问一个名字的走向，不问任何人（用的是已经记住的判定）。
 struct DiagnosticsView: View {
     @EnvironmentObject var tunnel: TunnelManager
+    @EnvironmentObject var state: AppState
 
     @State private var enabled = true
     @State private var stats: [String: Any] = [:]
@@ -35,8 +36,9 @@ struct DiagnosticsView: View {
                 Section { Text("核心没开名字 DNS（names desk off）").foregroundColor(.secondary) }
             }
 
-            if !recent.isEmpty {
-                Section(header: Text("最近的域名（\(recent.count) 条）")) {
+            Section(header: Text("最近的域名（\(recent.count) 条）"), footer: Text("手动拉取核心实际问过 DNS 的域名；查域名不会新增。")) {
+                    Button(loading ? "拉取中…" : "手动拉取最近域名") { Task { await load() } }
+                        .disabled(loading)
                     ForEach(recent) { item in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
@@ -47,7 +49,7 @@ struct DiagnosticsView: View {
                                     .foregroundColor(item.verdictColor)
                             }
                             if !item.by.isEmpty {
-                                Text("判定：\(item.by)").font(.caption2).foregroundColor(.secondary)
+                                Text("判定：\(item.byText)").font(.caption2).foregroundColor(.secondary)
                             }
                             if !item.asked.isEmpty {
                                 Text("问的解析器：\(item.asked)").font(.caption2).foregroundColor(.secondary)
@@ -61,7 +63,6 @@ struct DiagnosticsView: View {
                             }
                         }
                     }
-                }
             }
 
             if !stats.isEmpty {
@@ -81,8 +82,7 @@ struct DiagnosticsView: View {
             }
         }
         .navigationTitle("分流诊断")
-        .onAppear { Task { await load() } }
-        .refreshable { await load() }
+        
         .toolbar {
             Button("刷新") { Task { await load() } }
         }
@@ -111,22 +111,35 @@ struct DiagnosticsView: View {
     }
 
     private func tryName() async {
-        guard let answer = await tunnel.controlPublic("GET", "/names/try?name=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query)") else {
-            tried = "扩展没回"
+        // build57: 先拿当前规则直接判定（展开在线规则的本地缓存，
+        // 不联网、不依赖核心记住的判定）。tiktok.com 这类没被问过的
+        // 域名以前永远显示「没有规则覆盖」，其实 TikTok 组明明命中。
+        let domain = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hit = RuleEvaluator.evaluate(domain: domain, settings: state.settings,
+                                            groups: state.groups, nodes: state.nodes) {
+            tried = "\(domain) → \(hit.actionText)\n命中：\(hit.detail)"
+            return
+        }
+        // 本地规则没命中，再问核心记住的判定（检查出口结果等）
+        guard let answer = await tunnel.controlPublic("GET", "/names/try?name=\(domain.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? domain)") else {
+            tried = "\(domain)：本地规则未命中，核心也没回"
             return
         }
         guard answer.status == 200,
               let data = answer.body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
-            tried = "核心回了 HTTP \(answer.status)"
+            tried = "\(domain)：本地规则未命中，核心回了 HTTP \(answer.status)"
             return
         }
         let verdict = (json["verdict"] as? String) ?? ""
-        let by = (json["by"] as? String) ?? ""
+        let byRaw = (json["by"] as? String) ?? ""
+        let by = byRaw == "probe" ? "检查出口" : byRaw
+        let verdictText = ["domestic": "国内(检查出口)", "foreign": "国外(检查出口)",
+                           "direct": "直连", "proxy": "隧道", "block": "拦截"][verdict] ?? verdict
         tried = verdict.isEmpty && by.isEmpty
-            ? "还没有判定过这个域名（没被问过，也没有规则覆盖）"
-            : "\(query) → \(verdict.isEmpty ? "未定" : verdict)（\(by.isEmpty ? "无规则" : by)）"
+            ? "\(domain)：本地规则未命中，也没有记住的判定（无兜底组，将走首页节点）"
+            : "\(domain) → \(verdict.isEmpty ? "未定" : verdictText)（核心记住的判定：\(by.isEmpty ? "无规则" : by)）"
     }
 }
 
@@ -155,11 +168,14 @@ struct NameDecision: Identifiable {
         case "direct": return "直连"
         case "proxy": return "隧道"
         case "block": return "拦截"
-        case "domestic": return "国内(probe)"
-        case "foreign": return "国外(probe)"
+        case "domestic": return "国内(检查出口)"
+        case "foreign": return "国外(检查出口)"
         default: return verdict.isEmpty ? "未定" : verdict
         }
     }
+
+    /// 核心 by=probe 是出口检查（测节点通不通、出口在哪），显示改名「检查出口」。
+    var byText: String { by == "probe" ? "检查出口" : by }
 
     var verdictColor: Color {
         switch verdict {

@@ -83,7 +83,6 @@ type Tunnel struct {
 // the phone.
 func (t *Tunnel) Control(method, target string, body []byte) (status int, answer []byte) {
 	req, err := http.NewRequestWithContext(t.ctx, method, "http://127.0.0.1"+target, bytes.NewReader(body))
-	tracef("run: netstack.New(outside) done err=%v", err)
 	if err != nil {
 		return http.StatusBadRequest, []byte(err.Error())
 	}
@@ -143,9 +142,10 @@ func parseRouteSplit(raw string) (string, error) {
 // rules that say smart or proxy); the transports are udp and tcp; control and
 // metrics are not listened on (Tunnel.Control answers instead); and the
 // password comes from the text.
-// Tracef, when set, receives a line per step of the tunnel coming up. The
-// iOS adapter has no other way to tell how far the core got: the process is
-// gone before the first log line when it dies here.
+// Tracef, when set, receives a line per step of the tunnel coming up
+// (TsuXray local patch). The iOS adapter has no other way to tell how far
+// the core got: the process is gone before the first log line when it
+// dies here.
 var Tracef func(string)
 
 func tracef(format string, a ...any) {
@@ -174,8 +174,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	tracef("run: calling prepare")
 	pre, err := prepare(doc, false)
 	if err != nil {
+		tracef("run: prepare failed: %v", err)
 		return err
 	}
+	tracef("run: prepare ok")
 	if pre.tp != yamabikoTransportUDP {
 		return fmt.Errorf("transport = %q is not available where the adapter is the system's: udp", pre.tp)
 	}
@@ -212,9 +214,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 
 	// The direct networks: the built-in list, the config's own, and the
 	// address rules that say direct. Rules that name a lane are the lanes'.
-	tracef("run: calling domesticCIDRs")
 	direct := append(domesticCIDRs(doc), doc.Strs("route.direct")...)
-	tracef("run: domesticCIDRs ok (%d direct nets)", len(direct))
 	lanes, _ := lanesFromDoc(doc) // validated by prepare
 	addrRules, _ := splitRules(doc.Strs("route.rules"))
 	_, addrRules, _ = splitLaneRules(addrRules, lanes)
@@ -234,7 +234,6 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	toApps := sys.toApps
 
 	// Direct connections end in a stack here and are opened again outside.
-	tracef("run: calling netstack.New(outside) mtu=%d", mtu)
 	outside, err := netstack.New(uint32(mtu), outsideDialer, toApps)
 	if err != nil {
 		return fmt.Errorf("direct engine: %v", err)
@@ -323,7 +322,6 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		streams.own6 = tun6.Masked()
 	}
 	sys.routers = append(sys.routers, linkOnly{tunPrefix})
-	tracef("run: calling netstack.New(streams)")
 	streamEngine, err := netstack.New(uint32(mtu), streams, toApps)
 	if err != nil {
 		return fmt.Errorf("stream engine: %v", err)

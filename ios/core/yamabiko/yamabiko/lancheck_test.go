@@ -13,13 +13,20 @@ func TestLanDirectValidates(t *testing.T) {
 active = "n1"
 password = "pw"
 tun-addr = "10.9.0.2/24"
-tun-mtu = 1380
+mode = "adapter"
+dns = ["223.5.5.5", "119.29.29.29"]
+tun-mtu = 1280
 transport = "udp"
 paths = 4
+keepalive = "60s"
 tcp-insecure = true
+
+reorder-depth = 64
+conn-window = "3M"
 
 [fec]
 enabled = true
+gen = 8
 target = 0.0005
 
 [obfs]
@@ -32,7 +39,7 @@ enabled = false
 tcp = true
 
 [route]
-ipv6 = "block"
+ipv6 = "direct"
 domestic = "cn"
 direct = ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15"]
 split = "client"

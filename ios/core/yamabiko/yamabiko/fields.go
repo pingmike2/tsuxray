@@ -91,6 +91,8 @@ type cfgFields struct {
 	// RouteRefresh is route.refresh, how old the copy of a list at an address
 	// may grow; absent stays absent.
 	RouteRefresh string `json:"route_refresh,omitempty"`
+	// RouteDefaultLane is route.default-lane (TsuXray local patch): MATCH fallback lane.
+	RouteDefaultLane string `json:"route_default_lane,omitempty"`
 	Control      string `json:"control"`
 	Metrics      string `json:"metrics"`
 	Reorder      bool   `json:"reorder"`
@@ -204,6 +206,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		RouteIPv6:      d.Str("route.ipv6", routeIPv6Block),
 		RouteSplit:     d.Str("route.split", ""),
 		RouteRefresh:   d.Str("route.refresh", ""),
+		RouteDefaultLane: d.Str("route.default-lane", ""),
 		DNS:            dnsField(d),
 		Control:        d.Str("control", ""),
 		Metrics:        d.Str("metrics", ""),
@@ -444,6 +447,9 @@ func composeTOML(f cfgFields, password string) string {
 	}
 	if v := strings.TrimSpace(f.RouteSplit); v != "" {
 		fmt.Fprintf(&b, "split = %s\n", q(v))
+	}
+	if v := strings.TrimSpace(f.RouteDefaultLane); v != "" {
+		fmt.Fprintf(&b, "default-lane = %s\n", q(v))
 	}
 	smartDNS := f.AppsSmartDNS
 	if smartDNS == "" {

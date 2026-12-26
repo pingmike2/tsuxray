@@ -141,12 +141,20 @@ func splitLaneRules(addrRules []string, lanes map[string]string) (nets []laneNet
 // closed lane's are.
 const blockedLane = "block"
 
+// directLane marks an address a rule sends direct: it is routed outside
+// the tunnel, so a packet for it here is not the fallback lane's either.
+const directLane = "direct"
+
 // laneRouting is which lane a packet, or a destination, goes by: the lane of
 // its name where the names desk knows one, or else of the narrowest network
 // that holds its address, in an address rule or in a list.
 type laneRouting struct {
 	desk *names.Desk // nil: names are not read (names.enabled = false)
 	nets []laneNet
+	// fallback is route.default-lane (TsuXray local patch): the lane of
+	// everything no rule names -- Clash MATCH,漏网之鱼. "" is the exit in
+	// use, blockedLane refuses. A named lane must be in [lanes].
+	fallback string
 }
 
 func (r *laneRouting) ofPacket(pkt []byte) string {
@@ -156,9 +164,13 @@ func (r *laneRouting) ofPacket(pkt []byte) string {
 		}
 	}
 	if dst, ok := names.Destination(pkt); ok {
-		return r.ofNet(dst)
+		if lane := r.ofNet(dst); lane == directLane {
+			return ""
+		} else if lane != "" {
+			return lane
+		}
 	}
-	return ""
+	return r.fallback
 }
 
 func (r *laneRouting) ofAddr(addr netip.Addr) string {
@@ -167,7 +179,12 @@ func (r *laneRouting) ofAddr(addr netip.Addr) string {
 			return lane
 		}
 	}
-	return r.ofNet(addr)
+	if lane := r.ofNet(addr); lane == directLane {
+		return ""
+	} else if lane != "" {
+		return lane
+	}
+	return r.fallback
 }
 
 // ofNet is the lane of the narrowest network that holds addr. A rule written
@@ -192,7 +209,7 @@ func (r *laneRouting) ofNet(addr netip.Addr) string {
 	case rule.Verdict == names.Proxy:
 		return rule.Lane
 	}
-	return "" // direct, and here all the same: its route was not made
+	return directLane // direct: routed outside, never the fallback
 }
 
 // laneRoutingOf reads a config's lanes and the address rules that name them.
@@ -205,5 +222,11 @@ func laneRoutingOf(d *conf.Doc, desk *names.Desk) (lanes map[string]string, rout
 	if err != nil {
 		return nil, nil, err
 	}
-	return lanes, &laneRouting{desk: desk, nets: nets}, nil
+	fallback := strings.ToLower(strings.TrimSpace(d.Str("route.default-lane", "")))
+	if fallback != "" && fallback != blockedLane {
+		if _, ok := lanes[fallback]; !ok {
+			return nil, nil, fmt.Errorf("route.default-lane %q is not a lane of [lanes]", fallback)
+		}
+	}
+	return lanes, &laneRouting{desk: desk, nets: nets, fallback: fallback}, nil
 }

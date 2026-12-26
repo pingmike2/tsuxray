@@ -116,17 +116,17 @@ struct Node: Codable, Identifiable, Hashable {
 // MARK: - 设置
 
 struct Settings: Codable {
-    var ruleMode: Int = 0        // 0 国内直连 / 1 全局代理 / 2 全局直连
+    var ruleMode: Int = 0        // 0 自动分流 / 1 全局代理 / 2 全局直连
     var ipv6Mode: Int = 0        // 0 自动(逼回 IPv4) / 1 禁止 / 2 允许(直连) / 3 隧道内 IPv6(300.04)
     var manualRules: String = "" // Clash 语法规则，每行一条
     var dnsDirect: String = "https://223.5.5.5/dns-query"
     var dnsProxy: String = "https://1.1.1.1/dns-query"
     var fecTarget: String = "0.0005"
-    var paths: Int = 4           // 全局多路径并发 1...8，所有节点共用
+    var paths: Int = 4           // 全局多路径并发 1...4，所有节点共用
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
     var providers: [RuleProvider] = []   // Clash rule-providers
 
-    static let ruleModes = ["国内直连", "全局代理", "全局直连"]
+    static let ruleModes = ["自动分流", "全局代理", "全局直连"]
     static let ipv6Modes = ["自动 (省电, v6 直连)", "禁止 (逼回 IPv4, 较耗电)", "允许 (直连)",
                             "隧道内 IPv6"]
 
@@ -145,7 +145,7 @@ struct Settings: Codable {
         dnsDirect = try c.decodeIfPresent(String.self, forKey: .dnsDirect) ?? "https://223.5.5.5/dns-query"
         dnsProxy = try c.decodeIfPresent(String.self, forKey: .dnsProxy) ?? "https://1.1.1.1/dns-query"
         fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
-        paths = max(1, min(8, try c.decodeIfPresent(Int.self, forKey: .paths) ?? 4))
+        paths = max(1, min(4, try c.decodeIfPresent(Int.self, forKey: .paths) ?? 4))
         logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
         providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
     }
@@ -163,6 +163,7 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     var name: String = ""
     var nodeIDs: [UUID] = []
     var selectedNodeID: UUID?
+    var useDirect: Bool?   // true=这个组直连（不选节点）；旧数据没这键=nil
 
     /// 组里真正用的节点：选中的那个；没选或选中的已经删掉就用第一个还在的成员。
     func selectedNode(in nodes: [Node]) -> Node? {
@@ -171,6 +172,119 @@ struct NodeGroup: Codable, Identifiable, Hashable {
             return hit
         }
         return members.first
+    }
+}
+
+/// 在线分流策略组（与仓库 rules/rules.json v10 一致，顺序即匹配顺序）。
+/// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
+/// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
+/// v9: 去掉 IP检测 / 节点选择两组，其流量未被其他组覆盖的走首页节点。
+/// v7: 原默认在线规则 Loyalsoldier 四表已合并进分组表——apple/icloud 进
+/// 苹果服务(225 条, 默认直连)、lancidr 进全球直连; cncidr 5404 条不逐条
+/// 嵌入, 由全球直连的 GEOIP,CN + 核心 domestic=cn 等价承接(省扩展内存)。
+enum OnlineRuleGroups {
+    struct Spec { let name: String; let slug: String; let behavior: String; let action: String }
+    static let base = "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/"
+    static let specs: [Spec] = [
+        Spec(name: "全球拦截", slug: "global-reject", behavior: "classical", action: "REJECT"),
+        Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),
+        // build55: 全球直连转 classical，合并 IPA 原内置的局域网 CIDR 与 GEOIP,CN
+        Spec(name: "全球直连", slug: "global-direct", behavior: "classical", action: "DIRECT"),
+        Spec(name: "谷歌FCM", slug: "google-fcm", behavior: "classical", action: "谷歌FCM"),
+        Spec(name: "微软服务", slug: "microsoft", behavior: "classical", action: "微软服务"),
+        Spec(name: "苹果服务", slug: "apple", behavior: "classical", action: "苹果服务"),
+        Spec(name: "电报信息", slug: "telegram", behavior: "classical", action: "电报信息"),
+        Spec(name: "OpenAI", slug: "openai", behavior: "classical", action: "OpenAI"),
+        Spec(name: "Antigravity", slug: "antigravity", behavior: "classical", action: "Antigravity"),
+        Spec(name: "油管视频", slug: "youtube", behavior: "classical", action: "油管视频"),
+        Spec(name: "奈飞视频", slug: "netflix", behavior: "classical", action: "奈飞视频"),
+        Spec(name: "TikTok", slug: "tiktok", behavior: "classical", action: "TikTok"),
+        Spec(name: "国外媒体", slug: "foreign-media", behavior: "classical", action: "国外媒体"),
+    ]
+    static var selectableNames: [String] {
+        specs.filter { $0.action != "DIRECT" && $0.action != "REJECT" }.map(\.name)
+    }
+    static var providers: [RuleProvider] {
+        specs.map { RuleProvider(name: "tsuxray-" + $0.slug, url: base + $0.slug + ".txt", behavior: $0.behavior) }
+    }
+    static var manualRules: String {
+        // 无 MATCH 兜底行：未命中走首页节点（见上 v10 说明）
+        specs.map { "RULE-SET,tsuxray-\($0.slug),\($0.action)" }.joined(separator: "\n")
+    }
+
+    /// build53 迁移：旧 Loyalsoldier 预设（apple/icloud/lancidr/cncidr）或旧三表
+    /// 还留在已存设置里时，整套换成分组版 providers + 规则行。
+    /// 此前只在 providers 为空/旧三表时迁移，套过 Loyalsoldier 的用户
+    /// 分组页有组名、在线规则却还是旧表，tiktok.com 无规则覆盖。
+    /// 已是分组版的只补缺的组（顺序按 specs），不动已有选择。
+    static func migrate(settings: inout Settings) {
+        // build62/v9: 已去掉的 IP检测 / 节点选择，旧设置里的 provider 与
+        // RULE-SET 行一并清掉，否则还会去拉已删除的表、分组页留空组。
+        let removedSlugs: Set<String> = ["ip-check", "node-select"]
+        // build64/v10: 漏网之鱼兜底组已去掉，旧设置里的 MATCH,漏网之鱼
+        // 行清掉，未命中改走首页节点；用户自己写的 MATCH,PROXY/DIRECT/
+        // REJECT/其他分组不动。
+        settings.manualRules = settings.manualRules
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+            .filter { line in
+                let parts = line.split(separator: ",").map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                return !(parts.count >= 2 && parts[0].uppercased() == "MATCH"
+                         && parts[1] == "漏网之鱼")
+            }
+            .joined(separator: "\n")
+        settings.providers.removeAll { provider in
+            removedSlugs.contains { slug in provider.name == "tsuxray-" + slug }
+        }
+        settings.manualRules = settings.manualRules
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+            .filter { line in
+                !removedSlugs.contains { line.contains("RULE-SET,tsuxray-\($0)") }
+            }
+            .joined(separator: "\n")
+        let legacyNames: Set<String> = ["apple", "icloud", "lancidr", "cncidr",
+                                        "tsuxray-proxy", "tsuxray-direct", "tsuxray-reject"]
+        let legacy = settings.providers.isEmpty
+            || settings.providers.contains { legacyNames.contains($0.name.lowercased()) }
+            || settings.providers.contains { $0.url.lowercased().contains("loyalsoldier") }
+            || settings.manualRules.lowercased().contains("loyalsoldier")
+            || !settings.providers.contains { $0.name.hasPrefix("tsuxray-") }
+        if legacy {
+            settings.providers = providers
+            settings.manualRules = manualRules
+            return
+        }
+        // 分组版补缺：providers 与规则行都按 specs 顺序补齐
+        for (index, spec) in specs.enumerated() {
+            let name = "tsuxray-" + spec.slug
+            if !settings.providers.contains(where: { $0.name == name }) {
+                settings.providers.insert(
+                    RuleProvider(name: name, url: base + spec.slug + ".txt", behavior: spec.behavior),
+                    at: min(index, settings.providers.count))
+            } else if let idx = settings.providers.firstIndex(where: { $0.name == name }),
+                      settings.providers[idx].behavior != spec.behavior {
+                // build55: 全球直连 domain→classical。旧缓存是 domain 格式，
+                // 连接前会重新下载；下载失败时内置直连名单兜底，不会断直连。
+                settings.providers[idx].behavior = spec.behavior
+                settings.providers[idx].url = base + spec.slug + ".txt"
+            }
+            let line = "RULE-SET,\(name),\(spec.action)"
+            if !settings.manualRules.contains("RULE-SET,\(name)") {
+                var lines = settings.manualRules.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                // 插在下一个已存在的分组规则行之前，没有就插在 MATCH 之前
+                var insertAt = lines.firstIndex(where: { $0.hasPrefix("MATCH") }) ?? lines.count
+                for later in specs[(index + 1)...] {
+                    if let idx = lines.firstIndex(where: { $0.contains("RULE-SET,tsuxray-\(later.slug)") }) {
+                        insertAt = idx; break
+                    }
+                }
+                lines.insert(line, at: insertAt)
+                settings.manualRules = lines.joined(separator: "\n")
+            }
+        }
     }
 }
 
@@ -194,8 +308,8 @@ struct ManualRule: Hashable {
         case .cidr:
             // 适配器模式下核心只吃 IPv4 直连网段（"::/127" 会报 not an IPv4 prefix），
             // IPv6 由 route.ipv6 统一处理；GEOIP/CNCIDR 规则集里带的 v6 段直接跳过。
-            if value.contains(":") { return nil }
-            return way == "direct" ? "cidr,\(value),direct" : nil
+            if value.contains(":"), way == "direct" { return nil }
+            return "cidr,\(value),\(way)" // build59: 核心支持 cidr 走 lane/proxy/block
         default: return nil
         }
     }
@@ -470,6 +584,7 @@ enum RuleExpander {
     {
         var out: [ManualRule] = []
         var warnings: [String] = []
+        var seenExpanded = Set<String>()
         for rule in input {
             guard rule.kind == .ruleSet else { out.append(rule); continue }
             guard let provider = providers.first(where: {
@@ -497,6 +612,10 @@ enum RuleExpander {
                 }
                 guard let parsed = providerRule(line, behavior: provider.behavior, action: rule.action)
                 else { continue }
+                // 合并后的表之间有重叠(apple/icloud 与全球直连的 mzstatic 等):
+                // 同类同值同动作的展开规则只留第一条, 省扩展内存, 语义不变。
+                let key = "\(parsed.kind.rawValue),\(parsed.value),\(parsed.action)"
+                guard seenExpanded.insert(key).inserted else { continue }
                 out.append(parsed)
                 added += 1
             }
@@ -531,6 +650,84 @@ enum RuleExpander {
             rule.expanded = true
             return rule
         }
+    }
+}
+
+
+/// 分流诊断本地判定（build57）：核心 /names/try 只回答「记住的判定」，
+/// 没被 DNS 问过的域名（如 tiktok.com）永远查不到，哪怕规则明明覆盖。
+/// 这里按连接时同一套顺序直接拿规则现算：展开 RULE-SET（用本地缓存，
+/// 不联网）→ 从上往下先命中先用 → 自动分流模式的内置直连兜底。
+/// GEOIP/GEOSITE/IP-CIDR 光凭域名判不了，跳过并在结果里注明。
+enum RuleEvaluator {
+    struct Hit {
+        var rule: ManualRule
+        var actionText: String   // 直连 / 拦截 / 隧道 / 分组名
+        var detail: String
+    }
+
+    static func evaluate(domain raw: String, settings: Settings,
+                         groups: [NodeGroup], nodes: [Node]) -> Hit? {
+        var domain = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if domain.hasSuffix(".") { domain = String(domain.dropLast()) }
+        guard !domain.isEmpty else { return nil }
+        var settings = settings
+        OnlineRuleGroups.migrate(settings: &settings)
+        guard let parsed = try? RuleParser.parse(settings.manualRules) else { return nil }
+        let expanded = RuleExpander.expand(parsed, providers: settings.providers).rules
+        var skippedIP = false
+        for rule in expanded {
+            let matched: Bool
+            switch rule.kind {
+            case .domain: matched = domain == rule.value
+            case .suffix: matched = domain == rule.value || domain.hasSuffix("." + rule.value)
+            case .keyword: matched = domain.contains(rule.value)
+            case .match: matched = true
+            case .cidr, .geoip, .geosite, .ruleSet:
+                skippedIP = true; matched = false
+            }
+            guard matched else { continue }
+            return hit(rule: rule, groups: groups, nodes: nodes, skippedIP: skippedIP)
+        }
+        // 自动分流模式内置直连兜底（与 ConfigBuilder 写配置的顺序一致：
+        // 在线/手动规则之后，所以 TikTok 组的 snssdk.com 不会被抢）
+        if settings.ruleMode == 0,
+           let suffix = ConfigBuilder.builtinDirectSuffixes.first(where: {
+               domain == $0 || domain.hasSuffix("." + $0)
+           }) {
+            let rule = ManualRule(kind: .suffix, value: suffix, action: "direct")
+            return Hit(rule: rule, actionText: "直连",
+                       detail: "内置直连名单 suffix,\(suffix),direct")
+        }
+        return nil
+    }
+
+    private static func hit(rule: ManualRule, groups: [NodeGroup],
+                            nodes: [Node], skippedIP: Bool) -> Hit {
+        var actionText: String
+        var extra = ""
+        if let name = rule.groupName {
+            if let group = groups.first(where: { $0.name == name }) {
+                if group.useDirect == true {
+                    actionText = "直连"; extra = "（分组「\(name)」选了直连）"
+                } else if let node = group.selectedNode(in: nodes) {
+                    actionText = name; extra = "（走 \(node.title)）"
+                } else {
+                    actionText = name; extra = "（组里没节点，按隧道走）"
+                }
+            } else {
+                actionText = name; extra = "（分组不存在，按隧道走）"
+            }
+        } else {
+            switch rule.action {
+            case "direct": actionText = "直连"
+            case "block": actionText = "拦截"
+            default: actionText = "隧道"
+            }
+        }
+        var detail = rule.label + extra
+        if skippedIP { detail += "；GEOIP/IP 类规则需解析后才判，已跳过" }
+        return Hit(rule: rule, actionText: actionText, detail: detail)
     }
 }
 
@@ -647,7 +844,7 @@ enum LinkCodec {
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
             let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
             node.transport = transport == "tcp" ? "faketcp" : (["auto", "udp", "faketcp", "faketcp-auto"].contains(transport) ? transport : "auto")
-            node.paths = max(1, min(8, Int(q["paths"] ?? "") ?? 4))
+            node.paths = max(1, min(4, Int(q["paths"] ?? "") ?? 4))
             let look = (q["look"] ?? "").lowercased()
             node.look = ["quic", "tls", "none"].contains(look) ? look : ""
             // look 节点的伪装域名：核心要求 look 必须带 sni，URI 里没有就直接拒绝整份配置

@@ -52,12 +52,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var commandDirSource: DispatchSourceFileSystemObject?
     private var idleStreak = 0          // 连续多少次巡检没流量（退避档位）
     private var lastBytesTotal: Int64?  // 上次巡检的累计字节（算流量增量）
+    private var lastUpTotal: Int64?
+    private var lastDownTotal: Int64?
+    private var lastPathRecvTotal: Int64?
+    private var rxStallSince: Date?  // 有上行/连接却零下行：假活跃死会话
     private var lastReleaseAt = Date()  // 上次真正 ReleaseMemory 的时刻（足迹 >16MB 才释放，且至多 60 秒一次）
     // 扩展内自愈重启核心要用的上次启动参数（不进 App 也能重起）：
     private var lastTsubasaConfig = ""
     private var lastUtunFD: Int32 = -1
     private var restartingCore = false
     private var restartTimes: [Date] = []    // 10 分钟内自愈次数，防死循环重启耗电
+    private var sleepAt: Date?               // sleep() 时刻：长锁屏后会话/NAT 多半已失效
+    private var needsRouteRefresh = false    // wake/路径变化后需重启核心刷新 socket 路由
+    private var lastRouteRefreshAt: Date?
 
     /// 局域网/保留网段 excludedRoutes（build31）：隧道活着时这类流量
     /// 由系统直接走物理网卡，根本不进扩展/核心，不唤醒巡检。
@@ -100,6 +107,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         lastPathGraceAt = nil
         idleStreak = 0
         lastBytesTotal = nil
+        lastUpTotal = nil; lastDownTotal = nil; lastPathRecvTotal = nil; rxStallSince = nil
         lastReleaseAt = Date()
         lastPathSignature = ""
         restartingCore = false
@@ -200,6 +208,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // 换代重挂一次，巡检发现读包链断了也会补挂。
 
     override func sleep() async {
+        sleepAt = Date()
         // 睡前落一份最新快照，App 醒来读到的至少是睡前那一刻的真状态
         if reading && !stopping { mirror(force: true) }
     }
@@ -210,6 +219,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // 新快照，让 App 的过期判定和下面的死判定尽早拿到真状态，
         // 而不是等巡检慢慢恢复、界面一直显示睡前的「已连接」。
         guard reading, !stopping else { return }
+        // 长锁屏（>30s）后 UDP socket 绑的旧路径/NAT 映射多半已失效，
+        // /status 还可能显示旧 path 活着（探针没来得及判死），流量却黑洞。
+        // 标记路由刷新：巡检里直接扩展内重启核心，新 socket 走当前路由。
+        // 不重下发 setTunnelNetworkSettings：那会让系统换 utun、fd 失效，
+        // 路由/DNS 本身没变，失效的是核心 socket。
+        if let at = sleepAt, Date().timeIntervalSince(at) > 30 {
+            patrolQueue.async { [weak self] in self?.needsRouteRefresh = true }
+        }
+        sleepAt = nil
         // inspect(reason:"wake") 里若核心已死/数据面全死，会在扩展内
         // 直接重启核心（restartCoreInPlace），不等 App、不等 90 秒死判定。
         requestInspect("wake", resetBackoff: true)
@@ -662,10 +680,9 @@ v6.excludedRoutes = serverRoutesV6(in: config)
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
         // 312 idle parking reports waiting while healthy; do not call it dead.
-        if let waiting = json["waiting"] as? [String: Any],
-           (waiting["waiting"] as? Bool) == true,
-           let paths = json["paths"] as? [[String: Any]], !paths.isEmpty,
-           paths.allSatisfy({ ($0["dead"] as? Bool) == true }) {
+        // waiting 是 {name, problem} 字典（control.go），出现即无会话；
+        // 旧代码查 waiting["waiting"] Bool 永远查不到，死判定一直没触发。
+        if json["waiting"] is [String: Any] {
             return false
         }
         if let paths = json["paths"] as? [[String: Any]], !paths.isEmpty {
@@ -687,6 +704,16 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         if isNew { lastCommandID = command.id }
         commandLock.unlock()
         guard isNew else { return false }
+        if command.op == "control" {
+            let raw = TsuxrayTsubasaControl(command.method ?? "GET", command.target ?? "", command.body ?? "")
+            if let data = raw.data(using: .utf8),
+               let answer = try? JSONDecoder().decode(TunnelAnswer.self, from: data) {
+                reply = CommandReply(id: command.id, ok: answer.status == 200, text: "", status: answer.status, body: answer.body)
+            } else {
+                reply = CommandReply(id: command.id, ok: false, text: "核心没有回应", status: 503, body: "")
+            }
+            return true
+        }
         var target = "/switch?exit=" + escaped(command.exit)
         if let lane = command.lane, !lane.isEmpty { target += "&lane=" + escaped(lane) }
         let raw = TsuxrayTsubasaControl("POST", target, "")
@@ -761,13 +788,22 @@ v6.excludedRoutes = serverRoutesV6(in: config)
 
     /// /status 里的流量信号：累计字节增量 + 打开的连接数（lanes 汇总）。
     /// 计数器回退（切客户端重建）时增量按 0 算并重设基线。
-    private func trafficSignal(statusBody: String) -> (delta: Int64, connections: Int) {
+    private func trafficSignal(statusBody: String) -> (delta: Int64, connections: Int, up: Int64, down: Int64, pathRecv: Int64) {
         guard let data = statusBody.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return (0, 0) }
+        else { return (0, 0, 0, 0, 0) }
         let stats = json["stats"] as? [String: Any] ?? [:]
-        let total = ((stats["bytes_up"] as? NSNumber)?.int64Value ?? 0)
-            + ((stats["bytes_down"] as? NSNumber)?.int64Value ?? 0)
+        let upTotal = (stats["bytes_up"] as? NSNumber)?.int64Value ?? 0
+        let downTotal = (stats["bytes_down"] as? NSNumber)?.int64Value ?? 0
+        let total = upTotal + downTotal
+        var upDelta: Int64 = 0, downDelta: Int64 = 0
+        if let l = lastUpTotal, upTotal >= l { upDelta = upTotal - l }
+        if let l = lastDownTotal, downTotal >= l { downDelta = downTotal - l }
+        lastUpTotal = upTotal; lastDownTotal = downTotal
+        let pathRecvTotal = ((json["paths"] as? [[String: Any]]) ?? []).reduce(Int64(0)) { $0 + (($1["received"] as? NSNumber)?.int64Value ?? 0) }
+        var pathRecvDelta: Int64 = 0
+        if let l = lastPathRecvTotal, pathRecvTotal >= l { pathRecvDelta = pathRecvTotal - l }
+        lastPathRecvTotal = pathRecvTotal
         var delta: Int64 = 0
         if let last = lastBytesTotal, total >= last { delta = total - last }
         lastBytesTotal = total
@@ -775,7 +811,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         for lane in (json["lanes"] as? [[String: Any]]) ?? [] {
             connections += (lane["connections"] as? NSNumber)?.intValue ?? 0
         }
-        return (delta, connections)
+        return (delta, connections, upDelta, downDelta, pathRecvDelta)
     }
 
     /// 一次巡检。只在 patrolQueue 上跑。
@@ -783,7 +819,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         guard reading, !stopping else { return }
         if resetBackoff { idleStreak = 0 }
         let hadCommand = runCommand()
-        let statusBody = mirror(includeLogs: reason != "timer" || idleStreak < 2)
+        let statusBody = mirror(force: hadCommand, includeLogs: reason != "timer" || idleStreak < 2)
         guard reading, !stopping else { return }
         let now = Date()
         // 运行期还内存：只在进程足迹超过 16MB 时才 ReleaseMemory，
@@ -813,6 +849,16 @@ v6.excludedRoutes = serverRoutesV6(in: config)
             cancelTunnelWithError(problem("Xray 核心已结束"))
             return
         }
+        // 路由刷新：长锁屏唤醒/路径变化后不等死判定（旧 path 可能假活），
+        // 直接重启核心让 socket 绑新路由；30 秒内只刷一次防路径抖动连环重启。
+        if needsRouteRefresh, mode == "tsubasa" {
+            needsRouteRefresh = false
+            if lastRouteRefreshAt.map({ now.timeIntervalSince($0) >= 30 }) ?? true {
+                lastRouteRefreshAt = now
+                unhealthySince = nil
+                if restartCoreInPlace(why: "唤醒/路径变化路由刷新（reason=\(reason)）", force: true) { return }
+            }
+        }
         let health = mode == "tsubasa" ? dataPlaneAlive(statusBody: statusBody) : nil
         var interval: TimeInterval
         if health == false {
@@ -822,8 +868,11 @@ v6.excludedRoutes = serverRoutesV6(in: config)
             let signal = trafficSignal(statusBody: statusBody)
             // 只让隧道流量请求触发自愈：wake/路径变化本身不重启，
             // 直连流量不进会话计数、不触发；有隧道包在等（字节涨/有连接）才重启。
+            if reason == "wake" || reason == "path" {
+                if restartCoreInPlace(why: "唤醒/路径变化后无会话（reason=\(reason)）", force: true) { return }
+            }
             if (signal.delta > 0 || signal.connections > 0),
-               let since = unhealthySince, now.timeIntervalSince(since) >= 30 {
+               let since = unhealthySince, now.timeIntervalSince(since) >= 20 {
                 if restartCoreInPlace(why: "数据面全死30秒（reason=\(reason)）") { return }
             }
             if unhealthySince == nil { unhealthySince = now }
@@ -835,7 +884,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
                 let since = unhealthySince ?? now
                 unhealthySince = since
                 let elapsed = now.timeIntervalSince(since)
-                if elapsed >= 90 {
+                if elapsed >= 45 {
                     // 90 秒还没自愈：先扩展内重启一次，重启不了才 cancel
                     // 释放网络（On-Demand 会在有流量时重新拉起）。
                     if restartCoreInPlace(why: "数据面全死约 90 秒") { return }
@@ -844,7 +893,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
                         "隧道数据面已死（约 90 秒无会话），已断开释放网络"))
                     return
                 }
-                interval = min(15, max(1, 90 - elapsed))
+                interval = min(10, max(1, 45 - elapsed))
             } else {
                 interval = min(nextIdleInterval(), 15)
             }
@@ -854,6 +903,20 @@ v6.excludedRoutes = serverRoutesV6(in: config)
                 unhealthySince = nil
             }
             let signal = trafficSignal(statusBody: statusBody)
+            // 假活跃：path 显示 active、会话还在，但只有上行没有下行
+            // （NAT/服务端会话已死，包发出无回）。先由核心逐条接力替换死通道(其余通道不断),75 秒仍零下行才整核重启兜底，
+            // 不用用户断开重连。纯空闲（无上行无连接）不判。
+            if sawHealthy, (signal.up >= 4096 || signal.connections > 0),
+               signal.down == 0, signal.pathRecv == 0 {
+                if rxStallSince == nil { rxStallSince = now }
+                if let since = rxStallSince, now.timeIntervalSince(since) >= 75 {
+                    rxStallSince = nil
+                    if restartCoreInPlace(why: "假活跃零下行75秒(单通道接力已失败,整核兜底)（up=\(signal.up) conns=\(signal.connections)）") { return }
+                }
+                scheduleNextInspect(after: 5)
+                return
+            }
+            rxStallSince = nil
             if signal.delta >= 4096 || signal.connections > 0 {
                 idleStreak = 0
                 interval = 30
@@ -875,12 +938,12 @@ v6.excludedRoutes = serverRoutesV6(in: config)
     /// 调用方 cancel，交给 On-Demand 按流量拉起，避免死节点无限重启耗电。
     /// 只在 patrolQueue 上调用（inspect 内）。
     @discardableResult
-    private func restartCoreInPlace(why: String) -> Bool {
+    private func restartCoreInPlace(why: String, force: Bool = false) -> Bool {
         guard mode == "tsubasa", !stopping, !restartingCore,
               !lastTsubasaConfig.isEmpty, lastUtunFD >= 0 else { return false }
         let now = Date()
         restartTimes = restartTimes.filter { now.timeIntervalSince($0) < 600 }
-        if let last = restartTimes.last, now.timeIntervalSince(last) < 20 { return false }
+        if !force, let last = restartTimes.last, now.timeIntervalSince(last) < 20 { return false }
         guard restartTimes.count < 3 else {
             tsx_trace(tracePath, "self-heal: 10 分钟内已重启 3 次，放弃，交 On-Demand")
             return false
@@ -911,6 +974,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
                 self.sawHealthy = false
                 self.unhealthySince = nil
                 self.lastBytesTotal = nil
+                self.lastUpTotal = nil; self.lastDownTotal = nil; self.lastPathRecvTotal = nil; self.rxStallSince = nil
                 self.reading = true
                 tsx_trace(self.tracePath, "self-heal core restarted")
                 self.inspect(reason: "self-heal", resetBackoff: true)
@@ -932,8 +996,12 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self, self.reading, !self.stopping else { return }
+            // 签名带网关与接口类型：同名接口 IP/网关变了（Wi-Fi 重连、
+            // 蜂窝切小区）也要触发，旧签名只看接口名会漏掉这类切换。
             let signature = "\(path.status)|"
-                + path.availableInterfaces.map { $0.name }.joined(separator: ",")
+                + path.availableInterfaces.map { "\($0.name)/\($0.type)" }.joined(separator: ",")
+                + "|" + path.gateways.map { "\($0)" }.joined(separator: ",")
+                + "|expensive=\(path.isExpensive)"
             guard signature != self.lastPathSignature else { return }
             let first = self.lastPathSignature.isEmpty
             self.lastPathSignature = signature
@@ -941,11 +1009,10 @@ v6.excludedRoutes = serverRoutesV6(in: config)
             self.note("网络路径变化：\(signature)")
             self.patrolQueue.async { [weak self] in
                 guard let self, self.reading, !self.stopping else { return }
-                if self.unhealthySince != nil,
-                   self.lastPathGraceAt.map({ Date().timeIntervalSince($0) >= 90 }) ?? true {
-                    self.unhealthySince = Date()
-                    self.lastPathGraceAt = Date()
-                }
+                // 不再给死判定宽限推迟（旧逻辑把 unhealthySince 重置，
+                // 解锁后要再等 45 秒才自愈，就是偶发没网的来源）；
+                // 路径变了直接路由刷新重启核心 socket。
+                self.needsRouteRefresh = true
                 self.inspect(reason: "path", resetBackoff: true)
             }
         }

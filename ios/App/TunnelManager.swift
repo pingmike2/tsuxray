@@ -307,9 +307,27 @@ final class TunnelManager: ObservableObject {
         }
     }
 
+    /// 连接前自动更新在线规则：并行拉取，单表 6 秒超时，
+    /// 失败保留本地缓存。
+    private static func refreshProviders(_ providers: [RuleProvider]) async {
+        await withTaskGroup(of: Void.self) { group in
+            for provider in providers {
+                guard let url = URL(string: provider.url) else { continue }
+                group.addTask {
+                    var request = URLRequest(url: url)
+                    request.timeoutInterval = 6
+                    if let (data, _) = try? await URLSession.shared.data(for: request),
+                       let content = String(data: data, encoding: .utf8), !content.isEmpty {
+                        try? RuleProviderStore.write(provider.name, content)
+                    }
+                }
+            }
+        }
+    }
+
     /// 起隧道。节点是 tsubasa 就在 App 里先把密码密钥派生好（要 64 MiB，
     /// 扩展没有这么多内存）；普通节点生成 Xray 配置并挑一个回环端口。
-    func connect(node: Node, settings: Settings, nodes: [Node] = [], groups: [NodeGroup] = []) async {
+    func connect(node: Node, settings inputSettings: Settings, nodes: [Node] = [], groups: [NodeGroup] = []) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -333,11 +351,23 @@ final class TunnelManager: ObservableObject {
         activeMode = node.isTsubasa ? "tsubasa" : "xray"
         messageTimeouts = 0      // 新会话重新试一次消息通道
 
+        var settings = inputSettings
+        // 在线分流（分组版）：旧 Loyalsoldier/旧三表整套换成分组版，
+        // 已是分组版的补缺组。连接前自动拉取在线规则（6 秒超时，
+        // 失败用本地缓存不阻断连接）。
+        OnlineRuleGroups.migrate(settings: &settings)
+        await Self.refreshProviders(settings.providers)
         var rules: [ManualRule]
         do {
             let parsed = try RuleParser.parse(settings.manualRules)
             let expanded = RuleExpander.expand(parsed, providers: settings.providers)
-            rules = expanded.rules
+            rules = expanded.rules.map { rule in
+                // 分组选了「直连」的，规则动作直接改 direct，不建 lane
+                guard let name = rule.groupName,
+                      let group = ConfigBuilder.findGroup(name, in: groups),
+                      group.useDirect == true else { return rule }
+                var copy = rule; copy.action = "direct"; return copy
+            }
             if !expanded.warnings.isEmpty {
                 warnings = expanded.warnings
             }
@@ -623,7 +653,21 @@ final class TunnelManager: ObservableObject {
 
     /// 给分流诊断页用：原样问核心控制面（GET /names、/names/try?name=…）。
     func controlPublic(_ method: String, _ target: String) async -> TunnelAnswer? {
-        await control(method, target)
+        if let answer = await control(method, target) { return answer }
+        // sendProviderMessage 在无签名/自签包上送不到扩展（分流诊断
+        // 一直「扩展没回」就是这个）：改走指令文件 + 快照回执，
+        // 和切节点同一条已验证通的路。
+        let id = UUID().uuidString
+        guard CommandStore.write(Command(id: id, op: "control", exit: "",
+                                         lane: nil, method: method, target: target, body: "")) else { return nil }
+        for _ in 0..<50 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if let reply = MirrorStore.read()?.reply, reply.id == id {
+                return TunnelAnswer(status: reply.status ?? (reply.ok ? 200 : 503),
+                                    body: reply.body ?? reply.text)
+            }
+        }
+        return nil
     }
 
     /// 快照多久没更新算过期。扩展巡检自适应：空闲退避到 60 秒、快照
@@ -851,6 +895,7 @@ final class TunnelManager: ObservableObject {
     private func take(reply: CommandReply?) {
         guard let reply, reply.id != lastReplyID else { return }
         lastReplyID = reply.id
+        if reply.status != nil { return }   // control 诊断回执，不是切换
         if reply.ok {
             switchNotice = nil
         } else if let pending = pendingSwitch, pending.id == reply.id {
@@ -1070,3 +1115,4 @@ final class TunnelManager: ObservableObject {
         nodeLatency = result
     }
 }
+

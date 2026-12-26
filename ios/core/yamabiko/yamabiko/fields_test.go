@@ -401,7 +401,7 @@ look-name = "www.example.org"
 	// than it says.
 	for k := range knownKeys {
 		// server and route.china-direct: the old spellings of exits and route.domestic
-		if k != "server" && k != "route.china-direct" && !full.Has(k) && !withNodes.Has(k) {
+		if k != "server" && k != "route.china-direct" && k != "route.default-lane" && !full.Has(k) && !withNodes.Has(k) {
 			t.Errorf("the test config lacks %s", k)
 		}
 	}

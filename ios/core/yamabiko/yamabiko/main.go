@@ -64,7 +64,7 @@ var knownKeys = map[string]bool{
 	"cc.compete":   true, // read and not used: the panel wrote it into every file, until the rate control that had it was replaced
 	"obfs.enabled": true, "obfs.prefix": true,
 	"look": true, "look-name": true,
-	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true,
+	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true, "route.default-lane": true, // TsuXray local patch: MATCH fallback lane 
 	"dns":          true,
 	"apps.enabled": true, "apps.smart-dns": true,
 	"apps.direct": true, "apps.smart": true, "apps.proxy": true,
@@ -140,7 +140,6 @@ func cardOf(name string) func(string) {
 // is wrong with the configuration is returned, not printed: the command
 // prints it and exits, a program using the package decides for itself.
 func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
-	tracef("prep: validate")
 	if err := validateYamabikoDoc(doc); err != nil {
 		return nil, fmt.Errorf("invalid config: %v", err)
 	}
@@ -152,9 +151,7 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	// Exits come from either the structured `nodes` list (each node self-contained
 	// — its own server/password/transport/obfs) or the legacy `exits`/`server`
 	// keys (sharing the global password). `nodes` takes precedence.
-	tracef("prep: nodesFromDoc")
 	nodes, err := nodesFromDoc(doc)
-	tracef("prep: nodesFromDoc done, %d nodes, err=%v", len(nodes), err)
 	if err != nil {
 		return nil, err
 	}
@@ -189,12 +186,10 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 		return nil, errors.New("tun-addr required (e.g. tun-addr = \"10.9.0.2/24\")")
 	}
 
-	tracef("prep: ParseWindowIPTotal")
 	win, err := relay.ParseWindowIPTotal(doc.Str("window", "auto"))
 	if err != nil {
 		return nil, fmt.Errorf("window: %v", err)
 	}
-	tracef("prep: ParseRate")
 	maxRate, err := relay.ParseRate(doc.Str("max-rate", ""))
 	if err != nil {
 		return nil, fmt.Errorf("max-rate: %v", err)
@@ -211,13 +206,11 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	if err != nil {
 		return nil, fmt.Errorf("policy: %v", err)
 	}
-	tracef("prep: transport")
 	tp, err := parseYamabikoTransport(doc.Str("transport", "udp"))
 	if err != nil {
 		return nil, err
 	}
 
-	tracef("prep: pskFor")
 	cfg := relay.Config{
 		PSK: psk, Win: win, MaxWire: doc.Int("mtu", 1452), Policy: pol, MaxRate: maxRate,
 		Calibrate: doc.Bool("calibrate", true),
@@ -264,12 +257,9 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	// tunnel's own wire must not: see wireControl.
 	tunName := doc.Str("tun", "yamabiko0")
 	if proxyListen(doc) == "" {
-		tracef("prep: wireControl")
 		cfg.Control = wireControl(tunName)
-		tracef("prep: wireControl done")
 		probeControl = cfg.Control
 	}
-	tracef("prep: pickNode/applyNode")
 	activeNode, haveNode := pickNode(nodes, doc.Str("active", ""))
 	if len(nodes) > 0 && !haveNode {
 		return nil, fmt.Errorf("active node %q does not exist", doc.Str("active", ""))
@@ -286,7 +276,6 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	}
 	if haveNode {
 		activeNodeBuild = applyNode(cfg, activeNode, cfg.PSK)
-		tracef("prep: activeNodeBuild.Cfg.Validate")
 		if err := activeNodeBuild.Cfg.Validate(); err != nil {
 			return nil, fmt.Errorf("node %q config: %v", activeNode.Name, err)
 		}

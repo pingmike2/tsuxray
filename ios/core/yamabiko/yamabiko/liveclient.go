@@ -61,6 +61,16 @@ type liveClient struct {
 	old      []*liveRun            // no lane's any more, finishing their connections
 	refused  map[string]uint64     // lane -> packets refused while it was closed
 	changed  news.News             // when at changes or a start fails
+	// TsuXray local patch: lazy lanes. A non-default lane's client is
+	// brought up only when a flow actually asks for the lane (demanded),
+	// and torn down after laneIdleTeardown with no flow asking. Until
+	// then the lane costs no client: no sockets, probes or timers --
+	// idle, only the default lane's client exists, as in a single-exit
+	// client. A lane whose exit already runs (the default's, or another
+	// lane's) is assigned at once either way: sharing is free.
+	demanded map[string]bool
+	lastUse  map[string]time.Time // lane -> last flow that asked for it
+	reaping  bool
 }
 
 // defaultLane is the lane of every connection no rule sends by another.
@@ -116,6 +126,9 @@ var (
 	liveMaxLinger    = 10 * time.Minute
 	liveRetireCheck  = 5 * time.Second
 	liveRetryMax     = 30 * time.Second // between tries to bring up a client that fails at once
+	// TsuXray local patch: lazy lanes (see liveClient.demanded).
+	laneIdleTeardown = 30 * time.Minute // build23: 5min rebuild churn cost more than idle client
+	laneReapCheck    = 60 * time.Second
 )
 
 func newLiveClient(ctx context.Context, mux *tunMux, names []string, nodes bool, firstName string) *liveClient {
@@ -125,6 +138,8 @@ func newLiveClient(ctx context.Context, mux *tunMux, names []string, nodes bool,
 		at:       map[string]*liveRun{},
 		starting: map[string]*liveStart{},
 		refused:  map[string]uint64{},
+		demanded: map[string]bool{},
+		lastUse:  map[string]time.Time{},
 	}
 }
 
@@ -244,6 +259,7 @@ func (l *liveClient) MoveLane(lane, name string) (moveResult, error) {
 	if prev != nil {
 		res.From = prev.name
 	}
+	l.demandLocked(lane) // TsuXray local patch: an explicit move is demand
 	l.want[lane] = name
 	chosen, beside := l.chosen, l.beside
 	if lane == defaultLane {
@@ -341,6 +357,8 @@ func (l *liveClient) setLanes(lanes map[string]string, routing *laneRouting) {
 	for lane := range l.want {
 		if _, keep := lanes[lane]; !keep && lane != defaultLane {
 			delete(l.want, lane)
+			delete(l.demanded, lane)
+			delete(l.lastUse, lane)
 		}
 	}
 	for lane, exit := range lanes {
@@ -351,7 +369,70 @@ func (l *liveClient) setLanes(lanes map[string]string, routing *laneRouting) {
 			}
 		}
 	}
+	if len(lanes) > 0 && !l.reaping {
+		l.reaping = true
+		go l.reapIdleLanes()
+	}
 	l.reconcileLocked()
+}
+
+// demandLocked records that a flow (or an explicit move) asks for lane:
+// its client may be brought up, and its idle clock restarts. Caller holds mu.
+func (l *liveClient) demandLocked(lane string) {
+	if lane == defaultLane {
+		return
+	}
+	l.demanded[lane] = true
+	l.lastUse[lane] = time.Now()
+}
+
+// reapIdleLanes tears down a non-default lane's client after
+// laneIdleTeardown with no flow asking for it and nothing under way on
+// it. The lane stays configured; the next flow brings it up again
+// (refused meanwhile, as a closed lane's are). A client another lane
+// still has, or the default lane's, is never torn down here.
+func (l *liveClient) reapIdleLanes() {
+	tick := time.NewTicker(laneReapCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-l.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		l.mu.Lock()
+		now := time.Now()
+		for lane, r := range l.at {
+			if lane == defaultLane || r == nil {
+				continue
+			}
+			if now.Sub(l.lastUse[lane]) < laneIdleTeardown {
+				continue
+			}
+			shared := false
+			for other, o := range l.at {
+				if other != lane && o == r {
+					shared = true
+					break
+				}
+			}
+			if shared {
+				// Another lane has this client; only this lane lets go.
+				delete(l.at, lane)
+				delete(l.demanded, lane)
+				continue
+			}
+			if l.underWay(r) > 0 {
+				continue
+			}
+			delete(l.at, lane)
+			delete(l.demanded, lane)
+			log.Printf("yamabiko: lane %q idle %v: its client %q is let go (lazy lanes)", lane, laneIdleTeardown, r.name)
+			l.releaseLocked(r) // retire stops it once quiet
+			l.tell()
+		}
+		l.mu.Unlock()
+	}
 }
 
 // reconcileLocked brings what runs to what the lanes are set to. A lane goes
@@ -375,7 +456,11 @@ func (l *liveClient) reconcileLocked() {
 				l.assignLocked(lane, r)
 			}
 		}
-		start(exit)
+		// TsuXray local patch: an undemanded lane starts nothing; it is
+		// assigned only if its exit already runs for someone else.
+		if lane == defaultLane || l.demanded[lane] || l.at[lane] != nil {
+			start(exit)
+		}
 	}
 	if l.at[defaultLane] != nil {
 		l.beside = nil
@@ -624,9 +709,11 @@ func (l *liveClient) place(pkt []byte) (*tunPort, bool) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.demandLocked(lane) // TsuXray local patch: first flow brings the lane up
 	if r := l.at[lane]; r != nil {
 		return r.port, true
 	}
+	l.reconcileLocked()
 	l.refused[lane]++
 	sessionNews.Tell()
 	return nil, true
@@ -709,8 +796,12 @@ func (l *liveClient) runTo(addr string) (*liveRun, error) {
 	lane := l.laneTo(addr)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.demandLocked(lane) // TsuXray local patch
 	if r := l.at[lane]; r != nil {
 		return r, nil
+	}
+	if lane != defaultLane {
+		l.reconcileLocked()
 	}
 	l.refused[lane]++
 	sessionNews.Tell()
@@ -725,10 +816,38 @@ type laneView struct {
 	Closed      bool    `json:"closed"`             // its connections are refused
 	RTTMS       int64   `json:"rtt_ms,omitempty"`   // that exit's round trip, as its session measures it
 	Loss        float64 `json:"loss"`               // and the loss its session sees (0 without FEC)
-	Connections int     `json:"connections"`        // carried by that exit's client, this lane's and others'
+	Connections int     `json:"connections"`        // this lane's own, not its exit client's total (TsuXray local patch)
 	Refused     uint64  `json:"refused"`            // packets refused while it was closed
 	Problem     string  `json:"problem,omitempty"`  // why its exit's client is not up
 	Starting    bool    `json:"starting,omitempty"` // a client for the exit it is set to is being brought up
+	Lazy        bool    `json:"lazy,omitempty"`     // TsuXray local patch: idle, no client until a flow asks
+}
+
+// laneConnectionCounts is each lane's own open connections (TsuXray local
+// patch). Lanes set to the same exit share one client, so that client's
+// total (underWay) repeated on every lane read as each group carrying the
+// whole node's connections. Packet-carried connections are the lane their
+// destination routes by, as in Flows; stream connections carry their lane
+// in the book. DNS questions and closing flows are not counted, as in the
+// flows view.
+func (l *liveClient) laneConnectionCounts() map[string]int {
+	counts := map[string]int{}
+	if l.mux != nil {
+		l.mux.each(func(k muxFlow, e muxEntry) {
+			if e.closing || k.dst.Port() == 53 {
+				return
+			}
+			if lane := l.laneTo(k.dst.String()); lane != defaultLane {
+				counts[lane]++
+			}
+		})
+	}
+	if l.view != nil {
+		for lane, n := range l.view.book.OpenByLane() {
+			counts[lane] += n
+		}
+	}
+	return counts
 }
 
 // Lanes lists the lanes the config named, by name; none without [lanes].
@@ -749,6 +868,7 @@ func (l *liveClient) Lanes() []laneView {
 			v.On = r.name
 		} else {
 			v.Closed = true
+			v.Lazy = !l.demanded[lane]
 		}
 		if st := l.starting[exit]; st != nil {
 			v.Starting = true
@@ -761,13 +881,14 @@ func (l *liveClient) Lanes() []laneView {
 		rows = append(rows, row{v, r})
 	}
 	l.mu.Unlock()
+	counts := l.laneConnectionCounts() // TsuXray local patch
 	out := make([]laneView, 0, len(rows))
 	for _, x := range rows {
 		if x.r != nil { // outside the lock: these ask the client and the mux
 			st := x.r.t.Stats()
 			x.v.RTTMS, x.v.Loss = st.MinRTT.Milliseconds(), st.Loss
-			x.v.Connections = l.underWay(x.r)
 		}
+		x.v.Connections = counts[x.v.Name]
 		out = append(out, x.v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
