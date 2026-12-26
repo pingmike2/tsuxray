@@ -18,7 +18,7 @@ import (
 // ios/App/ConfigBuilder.swift, yamabikoConfig). This is that text, byte for
 // byte for a tsubasa node with the defaults, to catch a key the core refuses.
 func TestSwiftYamabikoConfigIsAccepted(t *testing.T) {
-	const password = "a test password, not used anywhere else"
+	const password = "test-password-31225"
 	t.Setenv("TSUBASA_PASSWORD", "")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -37,19 +37,26 @@ func TestSwiftYamabikoConfigIsAccepted(t *testing.T) {
 		Obfs: true, ObfsPrefix: "tls",
 	}).Run(ctx)
 
-	config := fmt.Sprintf(`exits = ["exit=%s"]
-password = %q
+	// Current ConfigBuilder.yamabikoNodesConfig shape (0.4.1/build26):
+	// nodes + active + password, mode/dns/keepalive, reorder/conn-window,
+	// route ipv6=direct (auto), domestic, direct LAN, split=client.
+	config := fmt.Sprintf(`nodes = ["tsubasa://%s@%s?obfs=tls#first"]
+active = "first"
+password = "%s"
 tun-addr = "10.9.0.2/24"
-tun-mtu = 1380
+mode = "adapter"
+dns = ["223.5.5.5", "119.29.29.29"]
+tun-mtu = 1280
 transport = "udp"
 paths = 4
+keepalive = "60s"
 tcp-insecure = true
-dns = ["198.51.100.53"]
-window = "none"
-calibrate = false
 
+reorder-depth = 64
+conn-window = "3M"
 [fec]
 enabled = true
+gen = 8
 target = 0.0005
 
 [obfs]
@@ -58,16 +65,17 @@ prefix = "tls"
 
 [cc]
 enabled = false
-compete = false
 
 [streams]
 tcp = true
 
 [route]
-ipv6 = "block"
-china-direct = true
+ipv6 = "direct"
+domestic = "cn"
+direct = ["10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15"]
+split = "client"
 rules = ["domain,full.example,direct", "suffix,blocked.example,block", "keyword,tracker,block", "cidr,198.51.100.0/24,direct"]
-`, srvConn.LocalAddr(), password)
+`, password, srvConn.LocalAddr(), password)
 
 	keys, err := DeriveTsubasaKeys(config)
 	if err != nil {
@@ -190,14 +198,21 @@ func TestSwiftYamabikoLanesConfigIsAccepted(t *testing.T) {
 
 	config := fmt.Sprintf(`nodes = ["tsubasa://%s@%s?obfs=tls#first", "tsubasa://%s@%s?obfs=tls#second"]
 active = "first"
+password = "%s"
 tun-addr = "10.9.0.2/24"
-tun-mtu = 1380
+mode = "adapter"
+dns = ["223.5.5.5", "119.29.29.29"]
+tun-mtu = 1280
 transport = "udp"
 paths = 4
+keepalive = "60s"
 tcp-insecure = true
 
+reorder-depth = 64
+conn-window = "3M"
 [fec]
 enabled = true
+gen = 8
 target = 0.0005
 
 [obfs]
@@ -206,7 +221,6 @@ prefix = "tls"
 
 [cc]
 enabled = false
-compete = false
 
 [streams]
 tcp = true
@@ -215,10 +229,12 @@ tcp = true
 g1 = "second"
 
 [route]
-ipv6 = "block"
-china-direct = true
+ipv6 = "direct"
+domestic = "cn"
+direct = ["10.0.0.0/8", "192.168.0.0/16"]
+split = "client"
 rules = ["suffix,youtube.example,g1", "suffix,netflix.example,g1", "suffix,direct.example,direct", "cidr,198.51.100.0/24,direct"]
-`, password, addr, password, addr)
+`, password, addr, password, addr, password)
 
 	keys, err := DeriveTsubasaKeys(config)
 	if err != nil {

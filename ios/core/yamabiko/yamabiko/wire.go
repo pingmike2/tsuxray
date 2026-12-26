@@ -3,10 +3,12 @@
 package yamabiko
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
+	"runtime"
 	"syscall"
 
 	"github.com/AFK-in-RL/tsubasa/netcfg"
@@ -44,13 +46,31 @@ func wireControl(tunName string) func(network, address string, c syscall.RawConn
 		if idx == 0 {
 			return nil // no way out known for this address: as the table has it
 		}
-		ifc, err := net.InterfaceByIndex(idx)
-		name := ""
-		if err == nil {
-			name = ifc.Name
-		}
-		return netstack.BindControl(idx, name)(network, address, c)
+		return netstack.BindControl(idx, "")(network, address, c) // Windows goes by the index alone
 	}
+}
+
+// waitForNetwork waits until this machine has a way out beside the adapter:
+// a service is started with the system, before there is one. Where the system
+// does not say (only Windows does, for now) it returns at once.
+func waitForNetwork(ctx context.Context, tunName string) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changes := netcfg.Changes(ctx)
+	for said := false; netcfg.InterfaceOutside(tunName, "192.0.2.1") == 0 && netcfg.InterfaceOutside(tunName, "2001:db8::1") == 0; said = true {
+		if !said {
+			log.Print("yamabiko: this machine has no way out yet; waiting for the network")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changes:
+		}
+	}
+	return nil
 }
 
 // probeControl is wireControl in a run that has the adapter, and nil in one

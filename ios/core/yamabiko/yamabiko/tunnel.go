@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,40 +20,30 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
-	"github.com/AFK-in-RL/tsubasa/nat"
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/AFK-in-RL/tsubasa/relay"
-	"github.com/AFK-in-RL/tsubasa/streamconn"
+	"github.com/AFK-in-RL/tsubasa/tun"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/netstack"
 )
 
-// The adapter mode where the adapter is the system's.
-//
-// On a desktop yamabiko opens the adapter, and changes the system's routes and
-// resolvers itself. A phone lets an application do neither: its VPN service
-// owns the adapter, hands the application every packet that goes into it and
-// takes back the packets for it, and is told once which address, routes and
-// resolvers the adapter is to have. RunTunnel is the client for that: the same
-// tunnel, names, streams and lanes as the command has with its own adapter,
-// over a device that is only read and written, with no call that changes the
-// system.
+// The adapter mode where the adapter is the system's: a phone's VPN service owns it, hands the
+// application every packet that goes into it and takes back the packets for it, and is told once
+// which address, routes and resolvers it is to have. RunTunnel has the same tunnel, names,
+// streams and lanes as the command, over a device that is only read and written, with no call
+// that changes the system.
 //
 // What differs for want of routes of its own:
 //
-//   - What goes outside the tunnel. The system is asked to keep the direct
-//     networks outside the adapter (TunnelSettings.Outside), and a packet for
-//     one of them that arrives all the same -- the system did not take the
-//     list, or route.split = "client" asked for none -- is sent out from here:
-//     a userspace stack ends the connection and opens it again on a socket of
-//     this program's, which a VPN service keeps outside its own adapter.
-//   - A single address the names desk sends the other way than its network.
-//     Towards the outside, it is sent out from here in the same manner.
-//     Towards the tunnel, it can be honoured only where the packet arrives:
-//     with the system keeping the network outside it does not, the desk is
-//     told so, and the address goes where its network goes.
-//   - The probes of the names desk are asked from a stack of this program's
-//     inside the tunnel: its own sockets would go outside.
+//   - The system is asked to keep the direct networks outside the adapter
+//     (TunnelSettings.Outside). A packet for one of them that arrives all the same is sent out
+//     from here: a userspace stack ends the connection and opens it again on a socket of this
+//     program's, which a VPN service keeps outside its own adapter.
+//   - A single address that the names desk sends outside goes in the same manner. One it sends
+//     into the tunnel can be honoured only where the packet arrives: where the system keeps its
+//     network outside, the desk is told so, and it goes where its network goes.
+//   - The probes of the names desk are asked from a stack of this program's inside the tunnel,
+//     for its own sockets would go outside.
 
 // TunnelSettings is what the system's adapter is to be given before packets
 // flow.
@@ -80,6 +71,7 @@ type TunnelOptions struct {
 
 // Tunnel is a running tunnel, as RunTunnel's ready is given it.
 type Tunnel struct {
+	ctx     context.Context // ends with the tunnel, and what waits on Control with it
 	control http.Handler
 }
 
@@ -90,7 +82,7 @@ type Tunnel struct {
 // its application; a port on the loopback would answer every application on
 // the phone.
 func (t *Tunnel) Control(method, target string, body []byte) (status int, answer []byte) {
-	req, err := http.NewRequest(method, "http://127.0.0.1"+target, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(t.ctx, method, "http://127.0.0.1"+target, bytes.NewReader(body))
 	if err != nil {
 		return http.StatusBadRequest, []byte(err.Error())
 	}
@@ -116,6 +108,11 @@ const (
 	splitClient = "client" // every packet comes in, and the client sends the direct ones out itself
 )
 
+// exitGrace is how long the tunnel waits for its first session before it is up
+// without. Applications send into it from then on, and what they send meanwhile is
+// lost: most sessions are there in a fraction of that.
+var exitGrace = 3 * time.Second
+
 func parseRouteSplit(raw string) (string, error) {
 	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
 	case "", splitSystem:
@@ -133,6 +130,10 @@ func parseRouteSplit(raw string) (string, error) {
 // and no resolver; ready is called once the tunnel is up, with what the
 // system's adapter must be given and with the tunnel to ask about itself.
 //
+// It is up once it has a session, or after exitGrace without one: the exit is
+// reached for as long as it takes, the tunnel says meanwhile which it waits
+// for, and another can be chosen (Tunnel.Control).
+//
 // It returns when ctx is done (nil) or when the tunnel cannot start or go on
 // (the reason). Messages go to the standard logger.
 //
@@ -141,9 +142,10 @@ func parseRouteSplit(raw string) (string, error) {
 // rules that say smart or proxy); the transports are udp and tcp; control and
 // metrics are not listened on (Tunnel.Control answers instead); and the
 // password comes from the text.
-// Tracef, when set, receives a line per step of the tunnel coming up. The
-// iOS adapter has no other way to tell how far the core got: the process is
-// gone before the first log line when it dies here.
+// Tracef, when set, receives a line per step of the tunnel coming up
+// (TsuXray local patch). The iOS adapter has no other way to tell how far
+// the core got: the process is gone before the first log line when it
+// dies here.
 var Tracef func(string)
 
 func tracef(format string, a ...any) {
@@ -160,13 +162,13 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		return err
 	}
 	tracef("run: conf.Parse ok")
-	if strings.TrimSpace(doc.Str("socks-listen", "")) != "" {
+	if proxyListen(doc) != "" {
 		return errors.New("the configuration sets socks-listen: that is the proxy mode, which has no adapter")
 	}
 	if doc.Bool("gateway.enabled", false) {
 		return errors.New("gateway.enabled needs an adapter of yamabiko's own")
 	}
-	if doc.Bool("apps.enabled", false) || len(doc.Strs("apps.direct"))+len(doc.Strs("apps.smart"))+len(doc.Strs("apps.proxy")) > 0 {
+	if doc.Bool("apps.enabled", false) {
 		return errors.New("rules by application ([apps]) need a system that says whose a connection is: not where the adapter is the system's")
 	}
 	tracef("run: calling prepare")
@@ -176,10 +178,8 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 		return err
 	}
 	tracef("run: prepare ok")
-	switch pre.tp {
-	case yamabikoTransportUDP, yamabikoTransportTCP:
-	default:
-		return fmt.Errorf("transport = %q is not available where the adapter is the system's: udp or tcp", pre.tp)
+	if pre.tp != yamabikoTransportUDP {
+		return fmt.Errorf("transport = %q is not available where the adapter is the system's: udp", pre.tp)
 	}
 	split, err := parseRouteSplit(doc.Str("route.split", ""))
 	if err != nil {
@@ -190,8 +190,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	cfg := pre.cfg
 	cfg.Control, probeControl = nil, nil
 	nodes, exitNames, addrs := pre.nodes, pre.exitNames, pre.addrs
-	activeNode, haveNode, activeNodeBuild := pre.activeNode, pre.haveNode, pre.activeNodeBuild
-	activeNodeBuild.Cfg.Control = nil
+	activeNode, haveNode := pre.activeNode, pre.haveNode
 
 	tunPrefix, tun6 := tunAddrs(doc) // validated by prepare
 	mtu := tunMTU(doc)
@@ -199,23 +198,23 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 
-	if haveNode {
-		a, rerr := net.ResolveUDPAddr("udp", activeNodeBuild.Addr)
-		if rerr != nil {
-			return fmt.Errorf("node %q address %q: %v", activeNode.Name, activeNodeBuild.Addr, rerr)
-		}
-		addrs = []*net.UDPAddr{a}
-	}
 	servers := slices.Clone(addrs)
+	var known map[string]*net.UDPAddr
 	if haveNode {
-		servers = append(servers, resolveNodes(ctx, nodes, activeNode.Name)...)
+		known = resolveNodes(ctx, nodes)
+		if known[activeNode.Server] == nil { // it takes longer, or there is a reason to give
+			a, err := net.ResolveUDPAddr("udp", activeNode.Server)
+			if err != nil {
+				return fmt.Errorf("node %q address %q: %v", activeNode.Name, activeNode.Server, err)
+			}
+			known[activeNode.Server] = a
+		}
+		servers = slices.Collect(maps.Values(known))
 	}
 
 	// The direct networks: the built-in list, the config's own, and the
 	// address rules that say direct. Rules that name a lane are the lanes'.
-	tracef("run: calling domesticCIDRs")
 	direct := append(domesticCIDRs(doc), doc.Strs("route.direct")...)
-	tracef("run: domesticCIDRs ok (%d direct nets)", len(direct))
 	lanes, _ := lanesFromDoc(doc) // validated by prepare
 	addrRules, _ := splitRules(doc.Strs("route.rules"))
 	_, addrRules, _ = splitLaneRules(addrRules, lanes)
@@ -235,9 +234,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	toApps := sys.toApps
 
 	// Direct connections end in a stack here and are opened again outside.
-	tracef("run: calling netstack.New(outside) mtu=%d", mtu)
 	outside, err := netstack.New(uint32(mtu), outsideDialer, toApps)
-	tracef("run: netstack.New(outside) done err=%v", err)
 	if err != nil {
 		return fmt.Errorf("direct engine: %v", err)
 	}
@@ -252,6 +249,7 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	// the tunnel.
 	var desk *names.Desk
 	waitDesk := func() {}
+	var cache *namesCache
 	nc, err := parseNamesConfig(doc)
 	if err != nil {
 		return err
@@ -308,9 +306,8 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 			}
 			return desk.Net(a)
 		}
-		var cache *namesCache
 		if opt.StateDir != "" {
-			cache = openNamesCache(desk, nc, direct, filepath.Join(opt.StateDir, "names.cache"), filepath.Join(opt.StateDir, "names.key"))
+			cache = openNamesCache(desk, nc, direct, startExits(doc, exitNames), filepath.Join(opt.StateDir, "names.cache"), filepath.Join(opt.StateDir, "names.key"))
 		}
 		waitDesk = runDesk(ctx, desk, nil, cache)
 		log.Printf("yamabiko: names desk ON — %d rules, domestic %v, %s", rules.Len(), nc.Domestic, nc.probing())
@@ -319,14 +316,13 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 
 	// TCP for the tunnel as streams, as with an adapter of yamabiko's own.
 	streams := newStreamRouter(nil, doc.Bool("streams.tcp", true), doc.Bool("streams.udp", false))
+	streams.http3, streams.toApps = doc.Bool("streams.http3", false), toApps
 	streams.own = tunPrefix.Masked()
 	if tun6.IsValid() {
 		streams.own6 = tun6.Masked()
-		sys.routers = append(sys.routers, linkOnly6{})
 	}
-	tracef("run: calling netstack.New(streams)")
+	sys.routers = append(sys.routers, linkOnly{tunPrefix})
 	streamEngine, err := netstack.New(uint32(mtu), streams, toApps)
-	tracef("run: netstack.New(streams) done err=%v", err)
 	if err != nil {
 		return fmt.Errorf("stream engine: %v", err)
 	}
@@ -342,39 +338,25 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	sys.routers = append(sys.routers, dr, streams)
 	go sys.pump(ctx)
 
-	mux := relay.NewTunMuxOn(sys)
-	port := mux.Port()
-	mux.Activate(port)
+	mux := newTunMux(sys)
 	muxEnded := make(chan error, 1)
 	go func() { muxEnded <- mux.Run(ctx) }()
 
-	clientCtx, stopFirst := context.WithCancel(ctx)
 	keepalive := doc.Dur("keepalive", 15*time.Second)
-	insecure := doc.Bool("tcp-insecure", false)
-	var client relay.Transport
-	switch {
-	case haveNode:
-		client = nodeClient(activeNodeBuild, addrs[0], port, insecure, keepalive)
-		exitNames = []string{activeNode.Name}
-		log.Printf("yamabiko: node %q via %s (tcp=%v obfs=%v)", activeNode.Name, activeNodeBuild.Addr, activeNodeBuild.UseTCP, activeNodeBuild.Cfg.Obfs)
-	case pre.tp == yamabikoTransportTCP:
-		var tlsConf *tls.Config
-		if sni := strings.TrimSpace(doc.Str("tcp-sni", "")); sni != "" {
-			tlsConf = streamconn.ClientTLSConfig(sni, insecure)
-		}
-		client = relay.NewStreamPacketClient(port, relay.StreamDialer(addrs[0].String(), tlsConf), cfg)
-	default:
-		client = relay.NewPacketClient(port, addrs, cfg, keepalive)
+	active := exitNames[0]
+	if haveNode {
+		active = activeNode.Name
 	}
-	if err := client.Start(clientCtx); err != nil {
-		stopFirst()
-		return err
-	}
-	live := newMovingTunnel(ctx, mux, client, port, stopFirst, movingParts{
-		doc: doc, cfg: cfg, nodes: nodes, haveNode: haveNode, active: exitNames[0],
+	live := newMovingTunnel(ctx, mux, movingParts{
+		doc: doc, cfg: cfg, nodes: nodes, haveNode: haveNode, active: active,
 		exitNames: exitNames, addrs: addrs, pinned: servers, keepalive: keepalive,
-		hosts: func() *netcfg.HostRoutes { return nil }, systemAdapter: true,
+		hosts: func() *netcfg.HostRoutes { return nil }, systemAdapter: true, known: known,
 	})
+	defer func() { // an exit is told that this client goes, and the system may end the program as soon as this returns
+		stop()
+		waitWires(live.transports()...)
+	}()
+	cache.from(live.exits)
 	streams.setOpener(live)
 	if len(lanes) > 0 || desk != nil { // without lanes, a list may still name networks to refuse
 		_, routing, _ := laneRoutingOf(doc, desk) // validated by prepare
@@ -420,10 +402,24 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if split == splitSystem {
 		settings.Outside = append(settings.Outside, direct...)
 	}
+	up := make(chan struct{})
+	go func() {
+		if _, err := live.await(); err == nil {
+			close(up)
+		}
+	}()
+	select {
+	case <-up:
+	case <-time.After(exitGrace):
+		name, _, _ := live.Waiting()
+		log.Printf("yamabiko: %q has not answered yet: the tunnel is up, and nothing goes through it until an exit does", name)
+	case <-ctx.Done():
+		return nil
+	}
 	log.Printf("yamabiko: the system's adapter: %s/%d mtu %d, %d networks to keep outside (route.split = %q), resolvers %v",
 		settings.Address, settings.Prefix, settings.MTU, len(settings.Outside), split, settings.DNS)
 	if ready != nil {
-		ready(settings, &Tunnel{control: newControl(live, live.names, "", nil, outside, desk, stop)})
+		ready(settings, &Tunnel{ctx: ctx, control: newControl(live, live.names, "", nil, outside, desk, stop)})
 	}
 
 	select {
@@ -445,12 +441,12 @@ type systemDevice struct {
 	routers relay.Routers
 	refuse6 bool
 	carry6  bool
-	v6      v6Refuser
+	v6      tun.Refuser6
 
 	fromApps chan []byte // read from the adapter, for the tunnel
 	inside   chan []byte // sent from a stack of this program's, for the tunnel
 	failed   chan error
-	wait     *time.Timer
+	wake     chan struct{} // WakeRead: a read that waits returns now
 
 	wmu    sync.Mutex
 	toHere func(pkt []byte) // gives that stack a packet from the tunnel
@@ -458,14 +454,13 @@ type systemDevice struct {
 }
 
 func newSystemDevice(dev relay.PacketIO, refuse6, carry6 bool) *systemDevice {
-	t := time.NewTimer(time.Hour)
-	t.Stop()
-	return &systemDevice{dev: dev, refuse6: refuse6, carry6: carry6, fromApps: make(chan []byte, 512), inside: make(chan []byte, 64), failed: make(chan error, 1), wait: t}
+	return &systemDevice{dev: dev, refuse6: refuse6, carry6: carry6, fromApps: make(chan []byte, 512), inside: make(chan []byte, 64), failed: make(chan error, 1), wake: make(chan struct{}, 1)}
 }
 
 // pump reads the adapter until ctx ends or the adapter fails. IPv6 is
 // carried, refused or dropped, as the config says.
 func (d *systemDevice) pump(ctx context.Context) {
+	defer relay.WakeAtEnd(ctx, d.dev)()
 	for ctx.Err() == nil {
 		pkt, err := d.dev.ReadPacket()
 		if err != nil {
@@ -483,7 +478,7 @@ func (d *systemDevice) pump(ctx context.Context) {
 		}
 		if pkt[0]>>4 == 6 && !d.carry6 {
 			if d.refuse6 {
-				if reply := d.v6.refuse(pkt, time.Now()); reply != nil {
+				if reply := d.v6.Refuse(pkt, time.Now()); reply != nil {
 					_ = d.toApps(reply)
 				}
 			}
@@ -557,15 +552,6 @@ func (d *systemDevice) ReadPacket() ([]byte, error) {
 		return p, nil
 	default:
 	}
-	d.wait.Reset(time.Second)
-	defer func() {
-		if !d.wait.Stop() {
-			select {
-			case <-d.wait.C:
-			default:
-			}
-		}
-	}()
 	select {
 	case p := <-d.inside:
 		return p, nil
@@ -573,8 +559,17 @@ func (d *systemDevice) ReadPacket() ([]byte, error) {
 		return p, nil
 	case err := <-d.failed:
 		return nil, err
-	case <-d.wait.C:
+	case <-d.wake:
 		return nil, relay.ErrNoPacket
+	}
+}
+
+// WakeRead ends the wait of a ReadPacket under way, or of the next
+// (relay.ReadWaker).
+func (d *systemDevice) WakeRead() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -675,34 +670,6 @@ func (d *systemDevice) toApps(pkt []byte) error {
 }
 
 func (d *systemDevice) Close() error { return nil } // the adapter is the system's to close
-
-// v6Refuser answers an IPv6 packet so that its sender fails at once and falls
-// back to IPv4: a TCP segment with a reset, anything else with an ICMPv6 "no
-// route", those at no more than 64 a second (as relay does for its own
-// adapter).
-type v6Refuser struct {
-	tokens float64
-	last   time.Time
-}
-
-func (s *v6Refuser) refuse(pkt []byte, now time.Time) []byte {
-	if rst := nat.Reset6(pkt); rst != nil {
-		return rst
-	}
-	const burst = 64
-	if s.last.IsZero() {
-		s.tokens = burst
-	} else if s.tokens += burst * now.Sub(s.last).Seconds(); s.tokens > burst {
-		s.tokens = burst
-	}
-	s.last = now
-	reply := nat.Unreachable6(pkt)
-	if reply == nil || s.tokens < 1 {
-		return nil
-	}
-	s.tokens--
-	return reply
-}
 
 // directRouter sends out from here what is not for the tunnel, and holds the
 // names desk's single addresses, which on a desktop are routes of the system:

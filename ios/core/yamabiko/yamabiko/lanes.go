@@ -76,7 +76,7 @@ func validateLanes(d *conf.Doc) (map[string]string, error) {
 	if err != nil || len(lanes) == 0 {
 		return nil, err
 	}
-	if strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+	if proxyListen(d) != "" {
 		return nil, fmt.Errorf("[lanes] needs the network adapter (tun-addr), not socks-listen")
 	}
 	if len(d.Strs("nodes")) == 0 {
@@ -97,15 +97,7 @@ func setLaneInConfig(cfgPath, lane, node string) error {
 		return fmt.Errorf("the config has no lane %q", lane)
 	}
 	f.Lanes[lane] = node
-	toml := composeTOML(f, d.Str("password", ""))
-	d2, err := conf.Parse([]byte(toml))
-	if err == nil {
-		err = validateYamabikoDoc(d2)
-	}
-	if err != nil {
-		return fmt.Errorf("composed config invalid: %w", err)
-	}
-	return conf.WriteFileAtomic(cfgPath, []byte(toml), 0o600)
+	return writeCheckedConfig(cfgPath, composeTOML(f, d.Str("password", "")))
 }
 
 // laneNet is an address rule that names a lane.

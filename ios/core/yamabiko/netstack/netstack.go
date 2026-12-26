@@ -16,16 +16,17 @@ package netstack
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/AFK-in-RL/tsubasa/ferry"
+
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
-	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
 	"github.com/sagernet/gvisor/pkg/tcpip/header"
 	"github.com/sagernet/gvisor/pkg/tcpip/link/channel"
 	"github.com/sagernet/gvisor/pkg/tcpip/network/ipv4"
@@ -51,6 +52,15 @@ const udpRelayIdle = 60 * time.Second
 // tests inject a fake.
 type Dialer interface {
 	DialContext(ctx context.Context, network, addr string) (net.Conn, error)
+}
+
+type sourceKey struct{}
+
+// Source is the application's end of the connection a Dialer is asked to open
+// one for, from the context it is asked with.
+func Source(ctx context.Context) netip.AddrPort {
+	src, _ := ctx.Value(sourceKey{}).(netip.AddrPort)
+	return src
 }
 
 // Stats are the engine's counters for the control plane.
@@ -120,6 +130,14 @@ func New(mtu uint32, dialer Dialer, out func([]byte) error) (*Engine, error) {
 		{Destination: header.IPv4EmptySubnet, NIC: nicID},
 		{Destination: header.IPv6EmptySubnet, NIC: nicID},
 	})
+	// A connection that has ended is kept for what of it is still on its way, a minute
+	// unless told, and until then nothing else is answered from the same port: the
+	// stack looks for a listener to hand that to, and there is none here. Between a
+	// program and a stack on its own machine nothing is on its way.
+	waits := tcpip.TCPTimeWaitTimeoutOption(10 * time.Millisecond)
+	if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &waits); err != nil {
+		return nil, errf("the wait after a connection", err)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{stack: s, ep: ep, dialer: dialer, out: out, dialTO: 10 * time.Second, ctx: ctx, cancel: cancel}
@@ -195,7 +213,7 @@ func (e *Engine) onTCP(r *tcp.ForwarderRequest) {
 		return
 	}
 	r.Complete(false)
-	go e.relay("tcp", gonet.NewTCPConn(&wq, ep), dstOf(id))
+	go e.relay("tcp", ferry.StackTCP(&wq, ep), id)
 }
 
 func (e *Engine) onUDP(r *udp.ForwarderRequest) bool {
@@ -205,13 +223,13 @@ func (e *Engine) onUDP(r *udp.ForwarderRequest) bool {
 	if terr != nil {
 		return false
 	}
-	go e.relay("udp", gonet.NewUDPConn(&wq, ep), dstOf(id))
+	go e.relay("udp", ferry.StackUDP(&wq, ep), id)
 	return true
 }
 
 // relay dials the destination (bound to the physical NIC) and splices it with
 // the terminated app connection.
-func (e *Engine) relay(network string, app net.Conn, dst string) {
+func (e *Engine) relay(network string, app net.Conn, id stack.TransportEndpointID) {
 	e.mu.Lock()
 	if e.ctx.Err() != nil {
 		e.mu.Unlock()
@@ -224,8 +242,8 @@ func (e *Engine) relay(network string, app net.Conn, dst string) {
 	defer app.Close()
 	stopApp := context.AfterFunc(e.ctx, func() { _ = app.Close() })
 	defer stopApp()
-	ctx, cancel := context.WithTimeout(e.ctx, e.dialTO)
-	remote, err := e.dialer.DialContext(ctx, network, dst)
+	ctx, cancel := context.WithTimeout(context.WithValue(e.ctx, sourceKey{}, srcOf(id)), e.dialTO)
+	remote, err := e.dialer.DialContext(ctx, network, dstOf(id))
 	cancel()
 	if err != nil {
 		e.cDialFail.Add(1)
@@ -234,63 +252,32 @@ func (e *Engine) relay(network string, app net.Conn, dst string) {
 	defer remote.Close()
 	stopRemote := context.AfterFunc(e.ctx, func() { _ = remote.Close() })
 	defer stopRemote()
-	if network == "udp" {
-		e.cUDP.Add(1)
-	} else {
+	if network == "tcp" {
 		e.cTCP.Add(1)
+		ferry.Join(app, remote)
+		return
 	}
-	idle := time.Duration(0)
-	if network == "udp" {
-		idle = udpRelayIdle
-	}
-	splice(app, remote, idle)
+	e.cUDP.Add(1)
+	over := make(chan struct{})
+	go func() { defer close(over); copyIdle(app, remote, udpRelayIdle) }()
+	copyIdle(remote, app, udpRelayIdle)
+	<-over
 }
 
-// splice copies bytes in both directions until either side closes. When idle > 0
-// (UDP) each direction uses an idle read deadline so a quiet flow is reaped, since
-// UDP never signals EOF on its own; TCP (idle == 0) relies on EOF/CloseWrite.
-func splice(a, b net.Conn, idle time.Duration) {
-	done := make(chan struct{}, 2)
-	cp := func(dst, src net.Conn) {
-		if idle > 0 {
-			copyIdle(dst, src, idle)
-		} else {
-			if _, err := io.Copy(dst, src); err != nil {
-				_ = a.Close()
-				_ = b.Close()
-				done <- struct{}{}
-				return
-			}
-		}
-		// Unblock the other direction.
-		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
-			_ = cw.CloseWrite()
-		} else {
-			_ = dst.Close()
-		}
-		done <- struct{}{}
-	}
-	go cp(a, b)
-	go cp(b, a)
-	<-done
-	<-done
-}
-
-// copyIdle copies src->dst, resetting an idle read deadline before each read so a
-// flow that goes silent for idle is torn down (the caller then closes dst, which
-// unblocks the opposite direction). One datagram per Read preserves UDP boundaries.
+// copyIdle copies src->dst, one datagram after another, until none has come for idle:
+// UDP never says that it is done. It closes both then, which ends the opposite direction.
 func copyIdle(dst, src net.Conn, idle time.Duration) {
-	buf := make([]byte, 64*1024)
+	defer dst.Close()
+	quiet := time.AfterFunc(idle, func() { _ = src.Close() })
+	defer quiet.Stop()
 	for {
-		_ = src.SetReadDeadline(time.Now().Add(idle))
-		n, err := src.Read(buf)
-		if n > 0 || err == nil { // zero-length UDP datagrams are still messages
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			return // EOF, idle timeout, or closed
+		var werr error
+		err := ferry.Datagram(src, func(p []byte) {
+			quiet.Reset(idle)
+			_, werr = dst.Write(p)
+		})
+		if err != nil || werr != nil {
+			return // EOF, idle too long, or closed
 		}
 	}
 }
@@ -300,6 +287,12 @@ func copyIdle(dst, src net.Conn, idle time.Duration) {
 func dstOf(id stack.TransportEndpointID) string {
 	ip := net.IP(id.LocalAddress.AsSlice())
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(id.LocalPort)))
+}
+
+// srcOf is where the application's end is: the stack's remote one.
+func srcOf(id stack.TransportEndpointID) netip.AddrPort {
+	a, _ := netip.AddrFromSlice(id.RemoteAddress.AsSlice())
+	return netip.AddrPortFrom(a, id.RemotePort)
 }
 
 func errf(what string, e tcpip.Error) error {

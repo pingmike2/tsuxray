@@ -65,7 +65,7 @@ func (d *utunDevice) ReadPacket() ([]byte, error) {
 	}
 
 	buf := make([]byte, 65536)
-	deadline := time.Now().Add(200 * time.Millisecond)
+	deadline := time.Now().Add(time.Second)
 	for {
 		n, err := syscall.Read(fd, buf)
 		if err == nil && n > 0 {
@@ -94,7 +94,9 @@ func (d *utunDevice) ReadPacket() ([]byte, error) {
 		if time.Now().After(deadline) {
 			return nil, relay.ErrNoPacket
 		}
-		time.Sleep(2 * time.Millisecond)
+		// Block in the kernel until a packet lands (kqueue), not a 2ms
+		// poll: that was ~500 wakeups/s even fully idle.
+		waitReadable(fd, time.Until(deadline))
 	}
 }
 
@@ -148,6 +150,12 @@ func (d *utunDevice) Close() error {
 	// 不再关掉这个描述符：它是系统 session 的 fd（没 dup），关掉会让隧道当场断。
 	// 读循环会因 closed 标记退出，轮询里的 Read 自然停下。
 	return nil
+}
+
+func (d *utunDevice) isClosed() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.closed
 }
 
 // counters reports the data plane so far: packets read from the adapter into

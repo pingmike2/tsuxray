@@ -72,7 +72,28 @@ enum ConfigBuilder {
     /// 适配器地址。隧道内 IPv6（300.04 起）给适配器配一个 IPv6 地址，
     /// 让 IPv6 流量真的走隧道而不是被拒/直连。
     static func tunnelAddressLine(ipv6Tunnel: Bool) -> String {
-        ipv6Tunnel ? "tun-addr = \"10.9.0.2/24,fd09::2/64\"\n" : "tun-addr = \"10.9.0.2/24\"\n"
+        tunnelAddressLine(ipv6Tunnel: ipv6Tunnel, nodeIP: "")
+    }
+
+    /// 节点链接 ip=（310.34：服务端给这个客户端绑的隧道内地址，如 10.9.0.5/24）
+    /// 有就用它，没有/写错了退回默认 10.9.0.2/24。给的是网段（10.9.0.0/24）
+    /// 时取段内 +2，跟默认地址同一个位置。
+    static func tunnelAddressLine(ipv6Tunnel: Bool, nodeIP: String) -> String {
+        let v4 = validTunPrefix(nodeIP) ?? "10.9.0.2/24"
+        return ipv6Tunnel ? "tun-addr = \"\(v4),fd09::2/64\"\n" : "tun-addr = \"\(v4)\"\n"
+    }
+
+    static func validTunPrefix(_ text: String) -> String? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: "/")
+        guard parts.count == 2, let bits = Int(parts[1]), (8...29).contains(bits) else { return nil }
+        let octets = parts[0].split(separator: ".").compactMap { UInt8(String($0)) }
+        guard octets.count == 4 else { return nil }
+        var addr = octets.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        let mask: UInt32 = bits == 0 ? 0 : ~UInt32(0) << (32 - bits)
+        if addr & ~mask == 0 { addr |= 2 }   // 网段本身：取 +2
+        guard addr & ~mask != ~mask else { return nil }   // 广播地址不行
+        let dotted = [24, 16, 8, 0].map { String((addr >> $0) & 0xff) }.joined(separator: ".")
+        return "\(dotted)/\(bits)"
     }
 
     /// route.ipv6：block（拒绝，逼回 IPv4）/ direct（放行直连）/ tunnel（隧道内承载，300.04 起）
@@ -81,7 +102,10 @@ enum ConfigBuilder {
         case 1: return "block"
         case 2: return "direct"
         case 3: return "tunnel"
-        default: return "block"
+        // 自动档：不把 ::/0 装进适配器，v6 走物理网卡（build25）。
+        // 自动=block 会让全部 v6 包进扩展被拒，应用反复重试，锁屏也
+        // 持续唤醒扩展。要防泄漏选「禁止」。设置哪档就执行哪档。
+        default: return "direct"
         }
     }
 
@@ -120,6 +144,50 @@ enum ConfigBuilder {
         return (ordered, names)
     }
 
+    /// 局域网/保留网段：不进隧道，直连本机所在的网络。
+    /// 来源是 Loon 的 LAN_SPLITTER 那类表 + 补一个链路本地段。
+    static let lanCIDRs: [String] = [
+        "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12",
+        "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15",
+    ]
+
+    /// 「国内直连」模式下自动补的直连域名（视频/短剧为主）。
+    /// 依据官方 docs/routing.md：名字探针看的是答案是否落在 cn 注册网段里，
+    /// 而国内视频 CDN 大量用注册在海外的段（阿里 CDN 163.181/16、155.102/16、
+    /// 8.25/16，字节 8.45.176/24 等）→ 被判 foreign 走隧道。给站点写一条
+    /// suffix 直连即可：核心用国内解析器问它，并把答案地址挂到隧道外。
+    static let builtinDirectSuffixes: [String] = [
+        // 抖音 / 字节系视频
+        "douyin.com", "douyinvod.com", "douyincdn.com", "douyinstatic.com",
+        "douyinpic.com", "douyinliving.com", "iesdouyin.com", "amemv.com",
+        "snssdk.com", "byteimg.com", "bytecdntp.com", "bytetos.com",
+        "ixigua.com", "toutiao.com", "toutiaoimg.com",
+        // 快手
+        "kuaishou.com", "yximgs.com", "kwimgs.com", "gifshow.com", "kuaishouzt.com",
+        // 长视频
+        "bilibili.com", "hdslb.com", "bilivideo.com",
+        "iqiyi.com", "iqiyipic.com", "youku.com", "ykimg.com", "mgtv.com",
+        // build32: neverConnect completeness. These are CN services whose
+        // traffic is direct in domestic mode anyway (core domestic=cn by IP);
+        // listing the suffix also lets the system refuse to wake the tunnel
+        // for them when the extension is dead, and pins their CDN answers
+        // outside. Ambiguous global brands are deliberately excluded.
+        "baidu.com", "bdstatic.com", "bdimg.com", "qq.com", "gtimg.com",
+        "qpic.cn", "weixin.qq.com", "alipay.com", "taobao.com",
+        "tmall.com", "alicdn.com", "jd.com",
+        "jdimg.com", "360buyimg.com", "pinduoduo.com", "yangkeduo.com",
+        "pddpic.com", "meituan.com", "meituan.net", "dianping.com",
+        "dpfile.com", "ele.me", "163.com", "126.com", "netease.com",
+        "sina.com.cn", "sinaimg.cn", "weibo.com", "zhihu.com", "zhimg.com",
+        "xiaohongshu.com", "xhscdn.com", "douban.com", "huya.com",
+        "douyu.com", "acfun.cn", "amap.com",
+        "autonavi.com", "12306.cn", "gov.cn", "edu.cn",
+        "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+        "cmbchina.com", "pingan.com", "sf-express.com", "cainiao.com",
+        "sogou.com", "360.cn", "xunlei.com",
+        "feishu.cn", "dingtalk.com", "kuaishouzt.com",
+    ]
+
     /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
     /// 每个节点自带密码/传输/混淆，FEC/CC/streams 这些全局项沿用当前节点。
     static func yamabikoNodesConfig(node activeNode: Node, nodes: [Node], settings: Settings,
@@ -139,18 +207,48 @@ enum ConfigBuilder {
         if !activeNode.password.isEmpty {
             out += "password = \"\(tomlEscape(activeNode.password))\"\n"
         }
-        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3)
+        out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3,
+                                 nodeIP: activeNode.params["ip"] ?? "")
+        // 310.34 新键 mode：显式写 adapter，免得 socks-listen 之类残留键把
+        // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
+        out += "mode = \"adapter\"\n"
+        // 系统 DNS：核心默认塞 1.1.1.1 / 8.8.8.8 给系统，国内站点会被解析到海外 CDN
+        // 边缘，虽然直连但很慢（这也是「国内直连不如 Loon」的来源）。国内直连模式下
+        // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
+        let dnsList = settings.ruleMode == 0 ? ["223.5.5.5", "119.29.29.29"] : ["1.1.1.1", "8.8.8.8"]
+        out += "dns = [\(dnsList.map { "\"\($0)\"" }.joined(separator: ", "))]\n"
         out += hopAndRateLines(activeNode)
-        out += "tun-mtu = 1380\n"
-        out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
-        out += "paths = \(max(1, min(16, activeNode.paths)))\n"
-        out += "tcp-insecure = true\n"
-        let sni = sniServerName(activeNode.server)
-        if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
-        out += "\n[fec]\nenabled = \(activeNode.fec)\ntarget = \(settings.fecTarget)\n"
+        // 1280：warp 路径 PMTU 实测 1400（内含 60 字节 WG 开销），
+        // 1380 的隧道包 + 60 > 1400 会被 DF 丢，大包（视频）就断；
+        // 1280 留足余量，小包网页不受影响。
+        out += "tun-mtu = 1280\n"
+        // transport 只在节点 URI 里写（312: auto->faketcp-auto）。顶层再写
+        // tcp/udp 会覆盖/降级，且 tcp 通道 312 已移除。
+        // 按设备物理内存挑一档：3GB 的 iPhone 上 8 路 + 3M 窗口白占扩展那 50MB 额度，
+        // 6GB 以上则反过来嫌小。中等内存保持原值。
+        // paths 按用户设置原样执行（1...8）：此前按物理内存钳制，且
+        // physicalMemory 是字节、除 2^30 得 GiB，6GB 机型只有约 5.5，
+        // 永远够不到 >=6，设置 >4 被静默钳成 4（4GB 机型钳成 2）。
+        let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let connWindow = memGiB >= 5.5 ? "6M" : (memGiB >= 3.5 ? "3M" : "1M")
+        out += "paths = \(max(1, min(8, activeNode.paths)))\n"
+        // keepalive 60s（build25）：路径探活已保 NAT 并测活，每客户端
+        // 再每 15s 发 keepalive 纯属多唤醒射频。312 的 rest/KeepOpen
+        // 按这个间隔走。
+        out += "keepalive = \"60s\"\n"
+        // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一
+        // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，
+        // 在 50MB 扩展额度里容易被 jetsam 杀。reorder 同理用核心默认
+        // （开、等 40ms、深 256），配置里不写。
+        // tcp-sni/tcp-insecure 是已移除 TCP 通道的死键，不再写。
+        // fec target 是用户手填的字符串：解析不出或超出核心认的 [0, 1) 就退回默认，
+        // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
+        let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
+        out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\nharq = true\ntarget = \(fecTarget)\n"
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
-        out += "\n[cc]\nenabled = \(activeNode.cc)\ncompete = false\n"
+        // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
+        out += "\n[cc]\nenabled = \(activeNode.cc)\n"
         out += "\n[streams]\ntcp = \(activeNode.streams)\n"
 
         var lanes: [String: String] = [:]
@@ -166,21 +264,42 @@ enum ConfigBuilder {
 
         out += "\n[route]\n"
         out += "ipv6 = \"\(ipv6Route(settings))\"\n"
-        // 国内直连：ruleMode 0（国内直连）时打开核心的 china-direct，让它把
-        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连关掉。
-        // 之前为了排查内存被一律写成 none，等于强制全局，分流就没了。
-        out += "china-direct = \(settings.ruleMode == 0 ? "true" : "false")\n"
+        // 国内直连：ruleMode 0（国内直连）时 route.domestic = "cn"，让核心把
+        // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连写
+        // "none" 关掉。china-direct 是旧写法（核心还读），新配置只写 domestic，
+        // 两者同时出现核心会拒。之前为了排查内存被一律关掉，等于强制全局。
+        out += "domestic = \"\(settings.ruleMode == 0 ? "cn" : "none")\"\n"
+        // 局域网/保留网段不进隧道（官方 routing.md：route.direct 在任何系统上都有效，
+        // 而名单里写 cidr 只认 Windows/Linux）。这些段不在 cn 注册表里，不写就全被
+        // split=client 当成"其他"送进隧道：手机访问路由器/NAS/打印机全废。
+        // 169.254.0.0/16 是链路本地（DHCP 失败、Bonjour 那类），Loon 那份 LAN 表里没有。
+        let directCIDRs = lanCIDRs.map { "\"\($0)\"" }.joined(separator: ", ")
+        out += "direct = [\(directCIDRs)]\n"
         // 直连网段交给核心自己在用户态处理（split=client）：
         // 否则要把几千个网段作为 excludedRoutes 交给系统——96KB 的 JSON、几千个
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
         // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
         out += "split = \"client\"\n"
-        let goLines = rules.compactMap { rule -> String? in
+        var goLines = rules.compactMap { rule -> String? in
             if rule.groupName != nil {
                 // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。
                 return rule.yamabikoLine(lane: lanes[rule.groupName ?? ""] ?? "proxy")
             }
             return rule.yamabikoLine(lane: nil)
+        }
+        // 国内直连模式：补上国内视频/短剧服务的直连规则。
+        // 官方 docs/routing.md：名字探针（names.auto）是拿「隧道里问出来的答案是否
+        // 落在 cn 网段表」来判国内外的，而抖音/字节的 CDN 地址大多注册在海外
+        // （阿里 CDN 163.181.0.0/16、155.102.0.0/16、8.25.0.0/16 等都不在表里），
+        // 一旦被判成 foreign 整条视频流就走隧道 → 刷抖音、短剧很慢。
+        // 文档给的办法就是「a site it gets wrong needs one rule」：写成 suffix 直连，
+        // 核心会用国内解析器解析它、把这些地址单独挂到隧道外。用户自己写过同站规则时不覆盖。
+        if settings.ruleMode == 0 {
+            let userValues = rules.map { $0.value.lowercased() }
+            for suffix in builtinDirectSuffixes {
+                let covered = userValues.contains { $0 == suffix || $0.hasSuffix("." + suffix) }
+                if !covered { goLines.append("suffix,\(suffix),direct") }
+            }
         }
         if !goLines.isEmpty {
             let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
@@ -294,10 +413,17 @@ enum ConfigBuilder {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
+        // 视频类 app 默认先试 QUIC（UDP/443）。隧道里 UDP 走用户态栈、不参与 streams
+        // 的重传/窗口那套，实测比 TCP 慢一截。拒掉 443 的 UDP，逼它们回落到 TCP。
+        if settings.blockUDP443 {
+            out.append(["type": "field", "network": "udp", "port": "443", "outboundTag": "block"])
+        }
         // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
         if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
         }
+        // 局域网直连，先于用户规则（否则 MATCH,PROXY 会把访问路由器的包也送走）
+        out.append(["type": "field", "ip": lanCIDRs, "outboundTag": "direct"])
 
         // 相邻、同目标、同类（域名 / IP）的规则合成一条：一条 5000 个 CIDR 的规则
         // 只有一次集合查找，5000 条一条一个 CIDR 的规则每条连接都要顺序扫 5000 次。

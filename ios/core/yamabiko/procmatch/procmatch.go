@@ -56,6 +56,7 @@ type Flow struct {
 	LocalPort  uint16
 	RemoteIP   netip.Addr // zero for UDP (the table has no peer)
 	RemotePort uint16
+	Opening    bool // a TCP connection that has not been answered yet
 	Process    Process
 }
 

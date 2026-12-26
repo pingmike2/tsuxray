@@ -14,7 +14,6 @@ import (
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/AFK-in-RL/tsubasa/relay"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/approute"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
 )
 
@@ -55,6 +54,9 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if _, err := relay.ParseRate(d.Str("max-rate", "")); err != nil {
 		return fmt.Errorf("max-rate: %w", err)
 	}
+	if _, err := relay.ParseConnWindow(d.Str("conn-window", "")); err != nil {
+		return fmt.Errorf("conn-window: %w", err)
+	}
 	mtu, err := docInt(d, "mtu", 1452)
 	if err != nil {
 		return err
@@ -70,10 +72,15 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if paths < 1 || paths > crypto.MaxPaths {
 		return fmt.Errorf("paths must be 1 to %d, got %d", crypto.MaxPaths, paths)
 	}
+	if depth, err := docInt(d, "reorder-depth", 0); err != nil {
+		return err
+	} else if depth < 0 || depth > 1<<16 {
+		return fmt.Errorf("reorder-depth must be 0 to 65536, got %d", depth)
+	}
 	if err := validateMTURange("tun-mtu", tunMTU); err != nil {
 		return err
 	}
-	for _, key := range []string{"keepalive", "report", "autotune", "hop", "route.refresh"} {
+	for _, key := range []string{"keepalive", "report", "autotune", "hop", "route.refresh", "reorder-hold"} {
 		v, err := docDuration(d, key)
 		if err != nil {
 			return err
@@ -83,10 +90,10 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		}
 	}
 	for _, key := range []string{
-		"calibrate", "pmtu", "verbose", "tcp-insecure", "reorder",
+		"calibrate", "pmtu", "verbose", "reorder",
 		"fec.enabled", "fec.harq", "cc.enabled", "cc.compete", "obfs.enabled",
 		"route.china-direct", "apps.enabled", "names.enabled", "names.auto", "names.remember",
-		"streams.tcp", "streams.udp", "gateway.enabled",
+		"streams.tcp", "streams.udp", "streams.http3", "gateway.enabled",
 	} {
 		if _, err := docBool(d, key); err != nil {
 			return err
@@ -108,8 +115,8 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	cfg := relay.Config{
 		PSK: make([]byte, crypto.PSKSize), // a stand-in: only the shape is checked here
 		Win: win, MaxWire: mtu, Policy: pol,
-		FEC: relay.FECConfig{Enabled: d.Bool("fec.enabled", false), MaxGen: fecGen, MinRedundancy: fecMin, ResidualTarget: fecTarget, HARQ: d.Bool("fec.harq", true)},
-		CC:  d.Bool("cc.enabled", false), CCCompete: d.Bool("cc.compete", false),
+		FEC:  relay.FECConfig{Enabled: d.Bool("fec.enabled", false), MaxGen: fecGen, MinRedundancy: fecMin, ResidualTarget: fecTarget, HARQ: d.Bool("fec.harq", true)},
+		CC:   d.Bool("cc.enabled", false),
 		Obfs: d.Bool("obfs.enabled", false), ObfsPrefix: d.Str("obfs.prefix", "none"),
 		Look: configLook(d), LookName: configLookName(d),
 		Transport: relayTransportForYamabiko(tp),
@@ -118,16 +125,9 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		return fmt.Errorf("look = %q needs look-name, the server name to ask for", cfg.Look)
 	}
 	// A look is the browser's way of opening a connection over the transport in
-	// use: QUIC over UDP, TLS over TCP. With transport = "auto" it is named for
-	// the UDP attempt, and the TCP fallback takes the TLS one.
+	// use: QUIC over UDP, TLS under TCP headers.
 	if want := lookFor(tp); cfg.Look != "" && cfg.Look != want {
-		if want == "" {
-			return fmt.Errorf("look = %q: transport = %q has no look", cfg.Look, tp)
-		}
 		return fmt.Errorf("look = %q is not the look of transport = %q, which is %q", cfg.Look, tp, want)
-	}
-	if cfg.Look != "" && strings.TrimSpace(d.Str("tcp-sni", "")) != "" {
-		return fmt.Errorf("tcp-sni wraps the stream in a TLS of its own; with a look, the name to ask for goes in look-name alone")
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -149,9 +149,15 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if err := validateEndpointList(d); err != nil {
 		return err
 	}
+	switch mode := d.Str("mode", ""); {
+	case mode != "" && mode != "adapter" && mode != "proxy":
+		return fmt.Errorf("mode %q is neither adapter nor proxy", mode)
+	case mode == "proxy" && proxyListen(d) == "":
+		return fmt.Errorf(`mode = "proxy" needs socks-listen, where it listens`)
+	}
 	tunAddr := strings.TrimSpace(d.Str("tun-addr", ""))
 	if tunAddr == "" {
-		if strings.TrimSpace(d.Str("socks-listen", "")) == "" {
+		if proxyListen(d) == "" {
 			return fmt.Errorf("tun-addr required")
 		}
 		tunAddr = socksTunAddr // SOCKS mode's internal netstack default
@@ -190,7 +196,14 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		return err
 	}
 	for _, key := range []string{"control", "metrics", "socks-listen"} {
-		if addr := strings.TrimSpace(d.Str(key, "")); addr != "" {
+		addr := strings.TrimSpace(d.Str(key, ""))
+		if path, ok := strings.CutPrefix(addr, "unix:"); key == "control" && ok {
+			if strings.TrimSpace(path) == "" {
+				return fmt.Errorf("control: unix: needs the socket's path, as unix:yamabiko.sock")
+			}
+			continue
+		}
+		if addr != "" {
 			if err := validateListenAddress(addr, false); err != nil {
 				return fmt.Errorf("%s: %w", key, err)
 			}
@@ -202,20 +215,20 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if _, err := prefixList(d, "gateway.lan"); err != nil {
 		return err
 	}
-	if d.Bool("gateway.enabled", false) && strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+	if d.Bool("gateway.enabled", false) && proxyListen(d) != "" && d.Str("mode", "") == "" {
 		return fmt.Errorf("gateway.enabled needs the network adapter (tun-addr), not socks-listen")
 	}
 	lanes, err := validateLanes(d)
 	if err != nil {
 		return err
 	}
-	p := approute.NewPolicy(d.Strs("apps.direct"), d.Strs("apps.smart"), d.Strs("apps.proxy"))
 	addrRules, nameRuleLines := splitRules(d.Strs("route.rules"))
 	_, addrRules, err = splitLaneRules(addrRules, lanes) // those that name a lane are the lanes'
 	if err != nil {
 		return err
 	}
-	if err := applyRules(p, addrRules); err != nil {
+	p, err := appPolicy(d, addrRules)
+	if err != nil {
 		return err
 	}
 	for _, line := range nameRuleLines {
@@ -277,7 +290,7 @@ func validateEndpointList(d *conf.Doc) error {
 		if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
 			return fmt.Errorf("active node %q does not exist", active)
 		}
-		if strings.TrimSpace(d.Str("socks-listen", "")) != "" {
+		if proxyListen(d) != "" {
 			return fmt.Errorf("socks-listen needs exits/server; nodes are not supported in socks mode yet")
 		}
 		return nil
@@ -423,15 +436,11 @@ func validateMTURange(key string, mtu int) error {
 }
 
 // lookFor is the look a transport takes: "quic" where a session opens over UDP,
-// "tls" where it opens over TCP or under TCP headers. A transport that begins
-// over UDP and may change is named for UDP, and takes the TLS look when it
-// changes.
+// "tls" where it opens under TCP headers. A transport that begins over UDP and may
+// change is named for UDP, and takes the TLS look when it changes.
 func lookFor(tp string) string {
-	switch tp {
-	case yamabikoTransportUDP, yamabikoTransportAutoTCP, yamabikoTransportFakeTCPAuto:
-		return "quic"
-	case yamabikoTransportTCP, yamabikoTransportFakeTCP:
+	if tp == yamabikoTransportFakeTCP {
 		return "tls"
 	}
-	return ""
+	return "quic"
 }

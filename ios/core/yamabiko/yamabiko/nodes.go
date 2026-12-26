@@ -14,9 +14,9 @@ import (
 	"github.com/AFK-in-RL/tsubasa/conf"
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/approute"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/subscribe"
 )
 
 const maxConfiguredNodes = 4096
@@ -71,7 +71,8 @@ func nodesFromDoc(d *conf.Doc) ([]subscribe.Node, error) {
 	return out, nil
 }
 
-// tunMTU is the adapter's MTU: tun-mtu, or else what a session carries in one
+// tunMTU is the largest packet that goes through the tunnel as one: tun-mtu, or
+// else what a session carries in one
 // datagram over one hop, less where any node is behind a chain (via), as the
 // hop's mtu allows: the adapter stands while nodes change, so it fits every
 // node from the start.
@@ -119,10 +120,8 @@ func configPassword(d *conf.Doc) string {
 // nodeBuild is everything needed to bring up the active node: a config with the
 // node's credentials/obfs overlaid, where to reach it, and how.
 type nodeBuild struct {
-	Cfg    relay.Config
-	Addr   string // host:port
-	UseTCP bool
-	SNI    string
+	Cfg  relay.Config
+	Addr string // host:port
 	// Via is the key of the chain of relays that carries the session, if any:
 	// Addr is then its first relay, and Cfg the session's with the server at
 	// its end.
@@ -148,6 +147,9 @@ func applyNode(base relay.Config, n subscribe.Node, globalPSK []byte) nodeBuild 
 // checks every node's shape and must not pay for every node's key.
 func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
 	cfg := base
+	if cfg.OnReport != nil {
+		cfg.OnReport = cardOf(n.Name)
+	}
 	cfg.PSK = psk
 	cfg.Obfs = n.Obfs
 	if n.ObfsPrefix != "" {
@@ -155,14 +157,22 @@ func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
 	}
 	// The look is the node's too: one node may have it and the next not.
 	cfg.Look, cfg.LookName = n.Look, ""
-	sni := n.SNI
 	if n.Look != "" {
-		// The name is the look's: nothing else wraps the wire, neither the
-		// obfuscation nor, over TCP, a TLS of its own.
-		cfg.LookName, cfg.Obfs, sni = n.SNI, false, ""
+		cfg.LookName, cfg.Obfs = n.SNI, false // in the obfuscation's place
 	}
 	cfg.Transport = relayTransportForYamabiko(n.Transport)
-	return nodeBuild{Cfg: cfg, Addr: n.Server, UseTCP: n.Transport == yamabikoTransportTCP, SNI: sni}
+	cfg.Also = n.Ways()
+	return nodeBuild{Cfg: cfg, Addr: n.Server}
+}
+
+// appPolicy is the policy of [apps], whose lists count where it is enabled, and
+// of the rules about addresses, which need no [apps].
+func appPolicy(d *conf.Doc, addrRules []string) (*approute.Policy, error) {
+	p := approute.NewPolicy(nil, nil, nil)
+	if d.Bool("apps.enabled", false) {
+		p = approute.NewPolicy(d.Strs("apps.direct"), d.Strs("apps.smart"), d.Strs("apps.proxy"))
+	}
+	return p, applyRules(p, addrRules)
 }
 
 // applyRules loads the rules about addresses into a policy, one per line:
@@ -298,7 +308,7 @@ func startOnNode(cfgPath, name string) (note string, code int, err error) {
 	if err != nil {
 		return "", http.StatusInternalServerError, fmt.Errorf("composed config invalid: %w", err)
 	}
-	if err := conf.WriteFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
+	if err := writeFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
 		return "", http.StatusInternalServerError, err
 	}
 	return fmt.Sprintf("yamabiko starts on %q the next time it starts", name), http.StatusAccepted, nil

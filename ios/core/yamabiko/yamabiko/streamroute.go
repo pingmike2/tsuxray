@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/relay"
+	"github.com/pingmike2/tsuxray/ios/core/yamabiko/flows"
 )
 
 // streamRouter carries the TUN's new TCP connections as streams when the exit
@@ -24,8 +25,8 @@ import (
 //
 // UDP flows go the same way when the exit takes datagrams (relay.OpenUDP): the
 // engine ends each flow here and the exit keeps a socket to its destination;
-// the datagrams between share the stream connection's congestion control and
-// repairs, and are not sent again. DNS (port 53) stays in the tunnel, where
+// the datagrams between share the stream connection's rate control and have
+// repairs of their own (stream/brief.go). DNS (port 53) stays in the tunnel, where
 // the names desk reads the answers.
 //
 // A connection is placed when its first packet (for TCP, a SYN) is seen and
@@ -37,10 +38,17 @@ import (
 type streamRouter struct {
 	opener atomic.Pointer[openerBox] // set once the client exists
 	engine injector
-	tcp    bool         // TCP goes as streams
-	udp    bool         // UDP goes as datagrams on streams
+	tcp    bool // TCP goes as streams
+	udp    bool // UDP goes as datagrams on streams
+	http3  bool // HTTP/3 goes like other UDP; if not, it is turned down where TCP goes as streams (noHTTP3)
+	toApps func([]byte) error
 	own    netip.Prefix // the adapter's network: what is for it goes as packets, from this end's own address
 	own6   netip.Prefix // and its IPv6 one, where IPv6 is carried
+	fit    fit          // what a datagram has to fit, where the adapter takes larger (within 0: it does not)
+	// stray says of a source that nothing can be answered to it through the
+	// tunnel: an address of this machine's other interfaces. nil where other
+	// machines' traffic comes in too.
+	stray func(netip.Addr) bool
 
 	mu        sync.Mutex
 	flows     map[flowKey]*flowState
@@ -94,6 +102,16 @@ type placedOpener interface {
 	openerTo(addr netip.Addr) relay.Transport
 }
 
+// wayTo is where a connection to addr goes (bookedDialer).
+func (r *streamRouter) wayTo(addr string) flows.Way {
+	if b := r.opener.Load(); b != nil {
+		if w, ok := b.streamOpener.(interface{ wayTo(string) flows.Way }); ok {
+			return w.wayTo(addr)
+		}
+	}
+	return flows.Way{}
+}
+
 // available says whether a new connection to dst goes as a stream: whether
 // the client that has it carries them.
 func (r *streamRouter) available(udp bool, dst netip.Addr) bool {
@@ -113,6 +131,16 @@ func (r *streamRouter) available(udp bool, dst netip.Addr) bool {
 	}
 	so, ok := o.(streamOpener)
 	return r.tcp && ok && so.StreamsAvailable()
+}
+
+// unreached says whether the exit a connection to dst goes by has had no session yet.
+func (r *streamRouter) unreached(dst netip.Addr) bool {
+	b := r.opener.Load()
+	if b == nil {
+		return false
+	}
+	u, ok := b.streamOpener.(interface{ unreached(netip.Addr) bool })
+	return ok && u.unreached(dst)
 }
 
 // DialContext opens a stream for a connection the engine terminated, or for
@@ -152,9 +180,30 @@ func (r *streamRouter) RouteOutbound(pkt []byte) bool {
 	if f == nil {
 		if flags&tcpSYN == 0 || flags&tcpACK != 0 {
 			r.mu.Unlock()
+			if !k.udp && r.stray != nil && r.stray(k.src.Addr()) {
+				// It went out beside the tunnel until its address was routed
+				// into it. The engine resets what it does not know, and the
+				// program opens another connection now and not at a timeout.
+				if flags&tcpRST == 0 {
+					r.engine.Inject(pkt)
+				}
+				return false
+			}
 			return true // a connection from before: it stays in the tunnel
 		}
-		f = &flowState{stream: r.available(k.udp, k.dst.Addr())}
+		if k.udp && !r.http3 && r.toApps != nil && r.available(false, k.dst.Addr()) {
+			if no := noHTTP3(pkt); no != nil {
+				r.mu.Unlock()
+				_ = r.toApps(no)
+				return false
+			}
+		}
+		stream := r.available(k.udp, k.dst.Addr())
+		if !stream && r.unreached(k.dst.Addr()) {
+			r.mu.Unlock()
+			return true // lost, there being nobody to carry it: it is placed when it is sent again
+		}
+		f = &flowState{stream: stream}
 		r.flows[k] = f
 	}
 	f.last = now
@@ -166,8 +215,8 @@ func (r *streamRouter) RouteOutbound(pkt []byte) bool {
 		r.sweepLocked(now)
 	}
 	r.mu.Unlock()
-	if !stream {
-		return true
+	if !stream || k.udp && r.fit.within > 0 && r.fit.refuse(pkt) {
+		return !stream
 	}
 	r.engine.Inject(pkt)
 	return false

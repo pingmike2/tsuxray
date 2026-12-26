@@ -43,6 +43,9 @@ type winMatcher struct {
 // connection belongs to.
 func Supported() bool { return true }
 
+// SeesOthers is for Linux to say: yamabiko is an administrator's here.
+func SeesOthers() bool { return true }
+
 // New returns a Windows matcher backed by the OS TCP/UDP connection tables.
 func New() Matcher {
 	return &winMatcher{byKey: map[uint32][]int{}, exeCache: map[uint32]Process{}}
@@ -145,10 +148,14 @@ func (m *winMatcher) All() []Flow {
 	flows := make([]Flow, len(m.flows))
 	copy(flows, m.flows)
 	m.mu.Unlock()
+	known := map[uint32]Process{}
 	for i := range flows {
-		if exe := resolveExe(flows[i].Process.PID); exe != "" {
-			flows[i].Process.Exe, flows[i].Process.Name = exe, baseName(exe)
+		p := &flows[i].Process
+		if _, ok := known[p.PID]; !ok {
+			exe := resolveExe(p.PID)
+			known[p.PID] = Process{PID: p.PID, Exe: exe, Name: baseName(exe)}
 		}
+		*p = known[p.PID]
 	}
 	return flows
 }
@@ -188,6 +195,8 @@ func getExtendedTable(proc *windows.LazyProc, tableClass, family uintptr) ([]byt
 	return nil, fmt.Errorf("table kept growing")
 }
 
+const tcpSynSent = 3 // MIB_TCP_STATE_SYN_SENT
+
 // MIB_TCPROW_OWNER_PID: state, localAddr, localPort, remoteAddr, remotePort, pid
 // — six DWORDs (24 bytes). Addrs are in_addr (network order = octet order);
 // ports are network byte order in the low word.
@@ -206,6 +215,7 @@ func parseTCPTable(buf []byte) []Flow {
 			LocalPort:  binary.BigEndian.Uint16(r[8:10]),
 			RemoteIP:   netip.AddrFrom4([4]byte{r[12], r[13], r[14], r[15]}),
 			RemotePort: binary.BigEndian.Uint16(r[16:18]),
+			Opening:    binary.LittleEndian.Uint32(r[0:4]) == tcpSynSent,
 			Process:    Process{PID: binary.LittleEndian.Uint32(r[20:24])},
 		})
 	}
@@ -249,6 +259,7 @@ func parseTCP6Table(buf []byte) []Flow {
 			LocalPort:  binary.BigEndian.Uint16(r[20:22]),
 			RemoteIP:   netip.AddrFrom16([16]byte(r[24:40])),
 			RemotePort: binary.BigEndian.Uint16(r[44:46]),
+			Opening:    binary.LittleEndian.Uint32(r[48:52]) == tcpSynSent,
 			Process:    Process{PID: binary.LittleEndian.Uint32(r[52:56])},
 		})
 	}

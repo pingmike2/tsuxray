@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var state: AppState
     @EnvironmentObject var tunnel: TunnelManager
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -24,6 +25,18 @@ struct ContentView: View {
             tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
                                 settings: state.settings, active: state.activeNode)
         }
+        // 长时间后台回来：App 被挂起期间状态通知可能全错过，轮询也停过。
+        // 回前台重新 load 一次系统配置并立刻刷新，别拿后台前的状态当现在。
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                Task {
+                    await tunnel.load()
+                    tunnel.rebuildNames(nodes: state.nodes, groups: state.groups,
+                                        settings: state.settings, active: state.activeNode)
+                    await tunnel.refresh()
+                }
+            }
+        }
     }
 }
 
@@ -34,6 +47,8 @@ struct HomeView: View {
     @EnvironmentObject var tunnel: TunnelManager
     @State private var showLog = false
     @State private var switchedWhileConnected: Node?
+    @State private var speedTesting = false
+    @State private var speedResult = ""
 
     var body: some View {
         NavigationView {
@@ -71,7 +86,8 @@ struct HomeView: View {
                                 Button("\(node.title) ‹\(node.typeLabel)›") {
                                     state.activeNodeID = node.id
                                     if tunnel.connected {
-                                        if !tunnel.switchLive(to: node) {
+                                        if !tunnel.switchLive(to: node, settings: state.settings,
+                                                              nodes: state.nodes, groups: state.groups) {
                                             // 普通节点（Xray）没有热切换：只能重连
                                             switchedWhileConnected = node
                                         }
@@ -91,8 +107,11 @@ struct HomeView: View {
                     HStack {
                         Text("状态")
                         Spacer()
-                        Text(tunnel.connecting ? "连接中…" : tunnel.statusText)
-                            .foregroundColor(tunnel.connected ? .green : .secondary)
+                        // 系统说已连接但状态已过期/核心无响应：不能再显示绿色「已连接」
+                        Text(tunnel.connected && tunnel.tunnelStale ? "已连接（无响应）"
+                             : (tunnel.connecting ? "连接中…" : tunnel.statusText))
+                            .foregroundColor(tunnel.connected && tunnel.tunnelStale ? .red
+                                             : (tunnel.connected ? .green : .secondary))
                     }
                     if tunnel.connected && tunnel.bytesDown > 0 {
                         HStack {
@@ -141,6 +160,20 @@ struct HomeView: View {
                             Spacer()
                             Text("\(delay) ms")
                                 .font(.system(.footnote, design: .monospaced))
+                        }
+                    }
+                    if tunnel.connected && tunnel.lossPct > 1, let node = state.activeNode,
+                       node.isTsubasa, !node.cc, state.settings.autoCC {
+                        Button("丢包 \(String(format: "%.1f", tunnel.lossPct))%：开 Copa 并重连") {
+                            applyCC(node)
+                        }
+                        .font(.footnote)
+                    }
+                    if tunnel.connected {
+                        Button(speedTesting ? "测速中…" : "测速（下载 10 MB）") { runSpeedTest() }
+                            .disabled(speedTesting)
+                        if !speedResult.isEmpty {
+                            Text(speedResult).font(.footnote).foregroundColor(.secondary)
                         }
                     }
                     Button(action: toggle) {
@@ -198,7 +231,9 @@ struct HomeView: View {
                         let nodes = state.nodes
                         let groups = state.groups
                         Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            // 等旧隧道真正停下再连，固定 sleep 猜时间会撞上
+                            // 还没断开的 session，start 是空操作、实际还是旧节点
+                            _ = await tunnel.waitDisconnected()
                             await tunnel.connect(node: node, settings: settings,
                                                  nodes: nodes, groups: groups)
                         }
@@ -220,6 +255,45 @@ struct HomeView: View {
         guard let node = state.activeNode else { return }
         let settings = state.settings
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
+    }
+
+    /// 丢包高时一键开 Copa：改节点 → 重连生效。
+    private func applyCC(_ node: Node) {
+        var copy = node
+        copy.cc = true
+        state.update(copy)
+        if tunnel.connected { tunnel.disconnect() }
+        Task {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await tunnel.connect(node: copy, settings: state.settings, nodes: state.nodes, groups: state.groups)
+        }
+    }
+
+    /// 走当前隧道下载 10MB 测真实速度（在 App 里跑，流量本来就过 VPN）。
+    private func runSpeedTest() {
+        speedTesting = true
+        speedResult = ""
+        guard let url = URL(string: "https://speed.cloudflare.com/__down?bytes=10000000") else {
+            speedTesting = false
+            return
+        }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let start = Date()
+        URLSession.shared.dataTask(with: req) { data, _, err in
+            DispatchQueue.main.async {
+                let dt = Date().timeIntervalSince(start)
+                if let d = data, dt > 0 {
+                    speedResult = String(format: "实测 %.2f MB/s（%.1f Mbps）",
+                                         Double(d.count) / dt / 1_048_576,
+                                         Double(d.count) * 8 / dt / 1_000_000)
+                } else {
+                    speedResult = "测速失败：\(err?.localizedDescription ?? "超时")"
+                }
+                speedTesting = false
+            }
+        }.resume()
     }
 
     private func rate(_ value: Int64) -> String { bytes(value) }
@@ -268,7 +342,9 @@ struct NodesView: View {
     /// 点卡片把这个节点设为当前节点。连着的时候：tsubasa 无感切换；普通节点才重连。
     private func select(_ node: Node) {
         state.activeNodeID = node.id
-        if tunnel.connected, !tunnel.switchLive(to: node) {
+        if tunnel.connected,
+           !tunnel.switchLive(to: node, settings: state.settings,
+                              nodes: state.nodes, groups: state.groups) {
             switchedWhileConnected = node
         }
     }
@@ -324,7 +400,7 @@ struct NodesView: View {
                         tunnel.disconnect()
                         let settings = state.settings
                         Task {
-                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            _ = await tunnel.waitDisconnected()
                             await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups)
                         }
                     },

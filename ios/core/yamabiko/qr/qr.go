@@ -21,9 +21,6 @@ type Code struct {
 	modules [][]bool
 }
 
-// Dark says whether the module at row y, column x is dark.
-func (c *Code) Dark(x, y int) bool { return c.modules[y][x] }
-
 // ErrTooLong is returned for a text longer than a version 10 code holds.
 var ErrTooLong = errors.New("qr: text too long (213 bytes at most)")
 
