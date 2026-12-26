@@ -32,7 +32,7 @@ download(){
   local a tar sums url tmp
   a=$(arch); tar="tsubasa-$VERSION-linux-$a.tar.gz"; sums="SHA256SUMS-$VERSION"
   url="https://github.com/AFK-in-RL/tsubasa/releases/download/v$VERSION"
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  tmp=$(mktemp -d)
   echo "下载 $tar ..."
   curl -fsSL -o "$tmp/$tar" "$url/$tar" || wget -qO "$tmp/$tar" "$url/$tar" || die "下载失败"
   curl -fsSL -o "$tmp/$sums" "$url/$sums" || wget -qO "$tmp/$sums" "$url/$sums" || die "校验文件下载失败"
@@ -110,7 +110,7 @@ do_install(){
   sleep 1; do_status; show_link
   echo "防火墙请放行 UDP/TCP $PORT${PORT_END:+-$PORT_END} (云安全组+本机)。"
 }
-do_update(){ need_root; download; svc restart; do_status; }
+do_update(){ need_root; download; if [ -f "$CONF" ]; then write_service; svc restart || svc start; do_status; else echo "尚未安装配置，继续安装流程"; do_install; fi; }
 do_status(){ load_conf; echo "版本目标 $VERSION 端口 $(listen_addr) look=${LOOK:-无}"
   if [ "$(init_sys)" = systemd ]; then systemctl --no-pager status tsubasa-onekey | head -8; else rc-service tsubasa-onekey status; fi; }
 do_logs(){ if [ "$(init_sys)" = systemd ]; then journalctl -u tsubasa-onekey -n 50 --no-pager; else tail -n 50 "$LOG"; fi; }
