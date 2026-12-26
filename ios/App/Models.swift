@@ -175,7 +175,8 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     }
 }
 
-/// 在线分流策略组（与仓库 rules/rules.json v10 一致，顺序即匹配顺序）。
+/// 在线分流策略组（与仓库 rules/rules.json v11 一致，顺序即匹配顺序）。
+/// v11/build67: 去掉谷歌FCM组（iOS 推送走 APNs，FCM 无必要），其流量走首页节点。
 /// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
 /// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
 /// v9: 去掉 IP检测 / 节点选择两组，其流量未被其他组覆盖的走首页节点。
@@ -190,7 +191,6 @@ enum OnlineRuleGroups {
         Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),
         // build55: 全球直连转 classical，合并 IPA 原内置的局域网 CIDR 与 GEOIP,CN
         Spec(name: "全球直连", slug: "global-direct", behavior: "classical", action: "DIRECT"),
-        Spec(name: "谷歌FCM", slug: "google-fcm", behavior: "classical", action: "谷歌FCM"),
         Spec(name: "微软服务", slug: "microsoft", behavior: "classical", action: "微软服务"),
         Spec(name: "苹果服务", slug: "apple", behavior: "classical", action: "苹果服务"),
         Spec(name: "电报信息", slug: "telegram", behavior: "classical", action: "电报信息"),
@@ -218,9 +218,9 @@ enum OnlineRuleGroups {
     /// 分组页有组名、在线规则却还是旧表，tiktok.com 无规则覆盖。
     /// 已是分组版的只补缺的组（顺序按 specs），不动已有选择。
     static func migrate(settings: inout Settings) {
-        // build62/v9: 已去掉的 IP检测 / 节点选择，旧设置里的 provider 与
-        // RULE-SET 行一并清掉，否则还会去拉已删除的表、分组页留空组。
-        let removedSlugs: Set<String> = ["ip-check", "node-select"]
+        // build62/v9: 已去掉的 IP检测 / 节点选择；build67/v11: 谷歌FCM。
+        // 旧设置里的 provider 与 RULE-SET 行一并清掉，否则还会去拉已删除的表。
+        let removedSlugs: Set<String> = ["ip-check", "node-select", "google-fcm"]
         // build64/v10: 漏网之鱼兜底组已去掉，旧设置里的 MATCH,漏网之鱼
         // 行清掉，未命中改走首页节点；用户自己写的 MATCH,PROXY/DIRECT/
         // REJECT/其他分组不动。
