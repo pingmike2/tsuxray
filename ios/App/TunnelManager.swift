@@ -1,5 +1,6 @@
 import Foundation
 import NetworkExtension
+import UIKit
 import TsuxrayCore
 
 /// 系统里这一份 VPN 配置：节点与设置变成程序配置放进去，起停它，问它日志与状态。
@@ -59,8 +60,71 @@ final class TunnelManager: ObservableObject {
     private var connectStartedAt: Date?
 
     private var manager: NETunnelProviderManager?
+    /// 连接代次：手动断开的异步关 On-Demand 不能落到随后新连接头上。
+    private var connectGeneration = 0
 
-    init() { refreshSharedGroups() }
+    init() {
+        refreshSharedGroups()
+        foreground = UIApplication.shared.applicationState == .active
+        let center = NotificationCenter.default
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in Task { @MainActor in self?.setForeground(true) } })
+        lifecycleObservers.append(center.addObserver(
+            forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in Task { @MainActor in self?.setForeground(false) } })
+    }
+
+    // 不写 deinit：TunnelManager 随 App 生命周期存活，观察者不用摘。
+
+    /// 前台/后台切换：回前台立刻刷新并进入短暂高频（状态可能已全变），
+    /// 去后台停掉轮询——隧道死活由扩展自己的巡检管，App 不用在后台盯。
+    private func setForeground(_ active: Bool) {
+        guard foreground != active else { return }
+        foreground = active
+        if active {
+            burstUntil = Date().addingTimeInterval(12)
+            restartPoll()
+        } else {
+            poll?.cancel()
+            poll = nil
+        }
+    }
+
+    /// 用户动作（连接/切换/回前台/状态变化）后：12 秒内 2 秒一刷，
+    /// 并立刻刷一次不等当前 sleep 睡完——切换验证只有 6 秒窗口，
+    /// 轮询睡 10 秒会把验证拖到强制重启。
+    private func noteUserAction() {
+        burstUntil = Date().addingTimeInterval(12)
+        restartPoll()
+    }
+
+    /// 当前轮询间隔：动作后 2 秒；连接中或有流量 4 秒（界面数字要跟手）；
+    /// 稳态空闲 10 秒（只剩确认还活着，扩展那边也在退避）。
+    private func pollInterval() -> TimeInterval {
+        if Date() < burstUntil { return 2 }
+        if connecting || speedUp + speedDown > 0 { return 4 }
+        return 10
+    }
+
+    private func restartPoll() {
+        poll?.cancel()
+        poll = nil
+        // 只要不是「已断开/无效」就把轮询开着，不再只认 .connected。
+        // iOS 17 + 自签（TrollStore 之外）的包上，系统可能把已经在转发流量的
+        // VPN 报成 .connecting / .reasserting —— 那样 poll 永不启动，
+        // refresh() 一次都不跑，界面上的流量、网速、日志就全是空的。
+        // 隧道真活着没有，由 refresh() 自己问核心判断。
+        guard foreground, status != .disconnected, status != .invalid else { return }
+        poll = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                guard let self, !Task.isCancelled else { return }
+                try? await Task.sleep(
+                    nanoseconds: UInt64(self.pollInterval() * 1_000_000_000))
+            }
+        }
+    }
 
     /// 重新探测一次共享目录候选（设置页出现时也调一次）
     func refreshSharedGroups() {
@@ -71,6 +135,12 @@ final class TunnelManager: ObservableObject {
     private var sampleDown: Int64 = 0
     private var observer: NSObjectProtocol?
     private var poll: Task<Void, Never>?
+    // 自适应轮询：只在前台跑。后台/非活跃直接停（App 本来就会被挂起，
+    // 轮询任务留着只会在回来时补跑一串过期刷新）；回前台立刻刷新一次。
+    private var foreground = false
+    private var burstUntil = Date.distantPast   // 用户动作后 12 秒内 2 秒一刷
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var lastMirrorTimeSeen: Date?       // 同一份快照只算一次「新鲜」
 
     var connected: Bool { status == .connected }
     var connecting: Bool { status == .connecting || status == .reasserting }
@@ -109,7 +179,10 @@ final class TunnelManager: ObservableObject {
                 try? await extra.removeFromPreferences()
             }
             manager = chosen
-            if let manager { follow(manager) }
+            if let manager {
+                follow(manager)
+                ensureOnDemand(manager)
+            }
             adoptMode()
         } catch {
             problem = error.localizedDescription
@@ -169,6 +242,7 @@ final class TunnelManager: ObservableObject {
         channel = ""
         tunnelStale = false
         lastStatusAt = nil
+        lastMirrorTimeSeen = nil
         pendingSwitch = nil
     }
 
@@ -187,21 +261,9 @@ final class TunnelManager: ObservableObject {
         guard let manager else { return }
         adoptMode()
         status = manager.connection.status
-        poll?.cancel()
-        poll = nil
-        // 只要不是「已断开/无效」就把轮询开着，不再只认 .connected。
-        // iOS 17 + 自签（TrollStore 之外）的包上，系统可能把已经在转发流量的
-        // VPN 报成 .connecting / .reasserting —— 那样 poll 永不启动，
-        // refresh() 一次都不跑，界面上的流量、网速、日志就全是空的。
-        // 隧道真活着没有，由 refresh() 自己问核心判断。
-        if status != .disconnected && status != .invalid {
-            poll = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.refresh()
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                }
-            }
-        }
+        // 状态变化本身就是事件：立刻刷新 + 短暂高频，别等稳态 10 秒间隔。
+        burstUntil = Date().addingTimeInterval(12)
+        restartPoll()
         switch status {
         case .connected:
             break
@@ -251,6 +313,7 @@ final class TunnelManager: ObservableObject {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        burstUntil = Date().addingTimeInterval(12)
         problem = nil
         warnings = []
         log = []
@@ -263,6 +326,7 @@ final class TunnelManager: ObservableObject {
         paths = []
         tunnelStale = false
         lastStatusAt = nil
+        lastMirrorTimeSeen = nil
         pendingSwitch = nil
         CommandStore.clear()
         MirrorStore.clear()
@@ -391,12 +455,9 @@ final class TunnelManager: ObservableObject {
             proto.providerBundleIdentifier = Shared.tunnelBundleID
             proto.serverAddress = serverAddress
             proto.providerConfiguration = provider
-            // 明确写死这几项，别吃系统/旧配置的残留值：
-            // - onDemand 关：断开/退出后系统不能自己把隧道拉回来
-            //   （「退了 App 还没网、要重启」有一半是它在反复拉起死隧道）；
-            // - includeAllNetworks/enforceRoutes 关：开了以后连本地/蜂窝服务
-            //   流量也全进隧道，核心一死整机没网且无路可绕；
-            // - disconnectOnSleep 关：锁屏不主动断（断了靠用户重连，不是自愈）。
+            // includeAllNetworks/enforceRoutes 关：开了以后连本地/蜂窝服务
+            // 流量也全进隧道，核心一死整机没网且无路可绕；
+            // disconnectOnSleep 关：锁屏不断隧道，靠 On-Demand/自愈唤醒。
             proto.includeAllNetworks = false
             proto.excludeLocalNetworks = false
             proto.enforceRoutes = false
@@ -404,8 +465,14 @@ final class TunnelManager: ObservableObject {
             manager.protocolConfiguration = proto
             manager.localizedDescription = "TsuXray"
             manager.isEnabled = true
-            manager.isOnDemandEnabled = false
-            manager.onDemandRules = nil
+            // On-Demand 开：锁屏后扩展被杀/核心 cancel，
+            // 解锁后任意流量/网络变化由系统自动拉起，不用进 App。
+            // 手动断开时 disconnect() 会先关掉它再停，不会被拉回来；
+            // 扩展内自愈重启有次数上限，死节点不会无限拉起耗电。
+            connectGeneration += 1
+            let odRules = onDemandRules(settings: settings, rules: rules)
+            manager.isOnDemandEnabled = !odRules.isEmpty
+            manager.onDemandRules = odRules.isEmpty ? nil : odRules
             try await manager.saveToPreferences()
             try await manager.loadFromPreferences()
             self.manager = manager
@@ -415,6 +482,41 @@ final class TunnelManager: ObservableObject {
         } catch {
             problem = error.localizedDescription
         }
+    }
+
+    /// On-Demand 规则（build31 革命性唤醒）：先让系统按域名评估——
+    /// 已知直连域名（.cn、内置国内视频后缀、用户 direct 域名规则）
+    /// neverConnect，扩展被杀后这类请求不拉起隧道、不耗电；
+    /// 其余任意流量落到 Connect 兜底拉起（隧道流量唤醒）。
+    /// 这是 Apple WWDC20 的官方组合（EvaluateConnection+neverConnect
+    /// 在前、Connect catch-all 在后）。局限：系统只认域名，
+    /// 直连 IP/未知域名仍会拉起一次；connectIfNeeded 只在 DNS
+    /// 解析失败时拉起，国外域名能解析时不拉起，不能反过来用。
+    /// 全局代理档不设 neverConnect（一切走隧道）。
+    private func onDemandRules(settings: Settings? = nil,
+                               rules: [ManualRule] = []) -> [NEOnDemandRule] {
+        if settings?.ruleMode == 2 { return [] }
+        let connect = NEOnDemandRuleConnect()
+        connect.interfaceTypeMatch = .any
+        return [connect]
+    }
+
+    /// 已有配置（装新包升级上来、隧道还连着）补上 On-Demand，
+    /// 不用等用户断开重连。手动断开过的配置 status 是 disconnected，
+    /// 不在这里复活它。
+    private func ensureOnDemand(_ manager: NETunnelProviderManager) {
+        guard manager.connection.status != .disconnected,
+              manager.connection.status != .invalid else { return }
+        // Preserve rules written at connect time (they carry the user's
+        // direct domains + rule mode); only fill in when missing, e.g.
+        // upgraded from a build without On-Demand. Overwriting here used
+        // to silently drop user direct domains on every app launch.
+        if manager.isOnDemandEnabled, let existing = manager.onDemandRules, !existing.isEmpty {
+            return
+        }
+        manager.isOnDemandEnabled = true
+        manager.onDemandRules = onDemandRules()
+        Task { try? await manager.saveToPreferences() }
     }
 
     func disconnect() {
@@ -428,7 +530,24 @@ final class TunnelManager: ObservableObject {
         CommandStore.clear()
         MirrorStore.clear()
         clearLiveState()
-        manager?.connection.stopVPNTunnel()
+        poll?.cancel()
+        poll = nil
+        // 手动断开必须先关 On-Demand 并落盘再停隧道，否则系统按规则
+        // 立刻把刚断的隧道拉回来。save 是异步的，用代次防它落到
+        // 随后 forceRestart 新连接的配置上（那时 connect 已 +1）。
+        let generation = connectGeneration
+        if let manager, manager.isOnDemandEnabled {
+            manager.isOnDemandEnabled = false
+            manager.onDemandRules = nil
+            Task { @MainActor in
+                try? await manager.saveToPreferences()
+                if self.connectGeneration == generation {
+                    manager.connection.stopVPNTunnel()
+                }
+            }
+        } else {
+            manager?.connection.stopVPNTunnel()
+        }
     }
 
     /// 等隧道真正落到 disconnected（重启/重连前用，别靠固定 sleep 猜）。
@@ -507,14 +626,22 @@ final class TunnelManager: ObservableObject {
         await control(method, target)
     }
 
-    /// 快照多久没更新算过期。扩展每 2 秒写一次，6 秒没新快照 = 巡检已停
-    /// （被杀/卡死/锁屏写不进去），里面的 running/actual 全是历史，不能当活状态。
-    private static let mirrorStaleAfter: TimeInterval = 6
-    /// 多久没拿到新鲜状态算隧道无响应（界面标 stale、切换走强制重启）。
-    private static let statusStaleAfter: TimeInterval = 10
+    /// 快照多久没更新算过期。扩展巡检自适应：空闲退避到 60 秒、快照
+    /// 内容没变只写 40 秒心跳，最坏快照年龄约 60 秒间隔 + leeway ≈ 70 秒。
+    /// 阈值按这个定 80 秒——再小会把正常退避误判成扩展已死。代价是扩展
+    /// 真被杀时界面最迟 80 秒才标无响应；切换安全不靠这个阈值，靠
+    /// switchLive 的 6 秒验证超时强制重启兜底。
+    private static let mirrorStaleAfter: TimeInterval = 80
+    /// 多久没拿到「新」状态算隧道无响应（界面标 stale、切换走强制重启）。
+    /// 与快照阈值一致：控制面通时每轮询（≤10 秒）都算新，控制面不通时
+    /// 靠快照心跳（≤约 70 秒一份新的）续命，两条路都断了才判无响应。
+    private static let statusStaleAfter: TimeInterval = 80
 
-    private func markFresh() {
-        lastStatusAt = Date()
+    private func markFresh(at date: Date = Date()) {
+        // 快照路径传快照自己的时刻：一份 70 秒前的快照不能把
+        // 「最后新鲜时刻」刷新成现在，否则过期判定永远差 80 秒。
+        if let last = lastStatusAt, last > date { return }
+        lastStatusAt = date
         tunnelStale = false
     }
 
@@ -540,6 +667,10 @@ final class TunnelManager: ObservableObject {
         let mirror = MirrorStore.read()
         let mirrorAge = mirror.map { Date().timeIntervalSince($0.time) }
         let mirrorFresh = (mirrorAge ?? .infinity) <= Self.mirrorStaleAfter
+        // 同一份快照反复读到不算状态在更新：只有 time 变了才续新鲜度，
+        // 否则扩展死了、快照停在原地，界面还能靠反复读它装活 80 秒。
+        let mirrorIsNew = mirror.map { $0.time != lastMirrorTimeSeen } ?? false
+        if mirrorIsNew, let mirror { lastMirrorTimeSeen = mirror.time }
         if let mirror, mirrorFresh {
             take(reply: mirror.reply)
             if !mirror.logs.isEmpty { appendLog(mirror.logs) }
@@ -561,7 +692,7 @@ final class TunnelManager: ObservableObject {
                 } else if mirror.running {
                     channel = "ok"
                     if !mirror.statusBody.isEmpty { take(status: mirror.statusBody) }
-                    markFresh()
+                    if mirrorIsNew { markFresh(at: mirror.time) }
                 } else {
                     markStale("隧道核心没有在运行"
                         + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)"))
@@ -576,7 +707,7 @@ final class TunnelManager: ObservableObject {
                     markStale("隧道状态已过期（\(Int(mirrorAge ?? 0)) 秒没更新），扩展可能已停止")
                 } else if mirror.running {
                     channel = "ok"
-                    markFresh()
+                    if mirrorIsNew { markFresh(at: mirror.time) }
                 } else {
                     markStale("隧道核心没有在运行"
                         + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)"))
@@ -676,6 +807,12 @@ final class TunnelManager: ObservableObject {
         minRttMs = (stats["min_rtt_ms"] as? NSNumber)?.doubleValue ?? 0
         btlbwMbps = (stats["btlbw_mbps"] as? NSNumber)?.doubleValue ?? 0
         lossPct = (stats["loss_pct"] as? NSNumber)?.doubleValue ?? 0
+        // cc=auto 的判据：上次实测丢包（百分数值）落盘，下次生成配置时
+        // ConfigBuilder 读它决定 Copa 开不开。只在真有 loss_pct 时写，
+        // 缺字段的 0 不能冒充实测把上次数据冲掉。
+        if let measured = (stats["loss_pct"] as? NSNumber)?.doubleValue {
+            UserDefaults.standard.set(measured, forKey: "lastLossPct")
+        }
         var rtt: [String: Int64] = [:]
         var problem: [String: String] = [:]
         var connections: [String: Int] = [:]
@@ -761,6 +898,15 @@ final class TunnelManager: ObservableObject {
     /// settings/nodes/groups 是重启重连要用的上下文，调用方传进来；
     /// 没传时退回旧行为（返回 false 让调用方弹重连确认）。
     /// 返回 false 表示没处理，调用方自己决定是否重连。
+    /// 全局 paths 改了：核心配置顶层 paths 只有重启才生效，无感切换同节点
+    /// 会被当成功落地而实际不变。直接强制重启隧道用新配置。
+    func restartForPathsChange(node: Node, settings: Settings, nodes: [Node], groups: [NodeGroup]) {
+        guard connected else { return }
+        forceRestart((id: UUID().uuidString, name: coreNodeNames[node.id] ?? "",
+                      node: node, settings: settings, nodes: nodes, groups: groups),
+                     why: "多路径 paths 已改")
+    }
+
     @discardableResult
     func switchLive(to node: Node, settings: Settings? = nil,
                     nodes: [Node] = [], groups: [NodeGroup] = []) -> Bool {
@@ -787,6 +933,7 @@ final class TunnelManager: ObservableObject {
         }
         pendingSwitch = pending
         switchNotice = "正在切到 \(node.title)…"
+        noteUserAction()   // 立刻刷新 + 2 秒一刷，赶在 6 秒验证窗口内看到落地
         // 验证：6 秒内实际节点没变成目标（扩展挂起/指令丢了/核心切了个寂寞），
         // 就强制重启，不再让 UI 选中新节点、实际一直停在旧节点还没网。
         Task { @MainActor in
@@ -823,6 +970,7 @@ final class TunnelManager: ObservableObject {
             return true
         }
         switchNotice = "正在把分组「\(groupName)」切到 \(node.title)…"
+        noteUserAction()
         return true
     }
 

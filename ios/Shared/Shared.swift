@@ -36,7 +36,9 @@ struct TunnelAnswer: Codable {
     var body: String
 }
 
-/// 扩展每 2 秒写一次的状态快照（App Group 里的文件）。
+/// 扩展写的状态快照（App Group 里的文件）。巡检是自适应的（见
+/// PacketTunnelProvider.watchCore），快照只在内容变了、或距上次写满
+/// 40 秒心跳时才落盘，不再每巡检一次就原子写一次。
 /// sendProviderMessage 在无签名/自签安装的包上不一定会送达，所以扩展把自己的情况
 /// 也落成文件：消息通道没回应时 App 直接读这个文件。
 struct Mirror: Codable {
@@ -181,10 +183,56 @@ enum MirrorStore {
         SharedDirectory.url?.appendingPathComponent("tunnel-mirror.json")
     }
 
-    static func write(_ mirror: Mirror) {
-        guard let url = fileURL, let data = try? JSONEncoder().encode(mirror) else { return }
-        try? data.write(to: url, options: .atomic)
+    // 上次落盘内容的内容哈希（不含 time）与时刻。只在扩展进程里有意义：
+    // App 那边只读/清，不写。进程复用时靠 clear() 与「文件不存在必写」兜底。
+    private static let writeLock = NSLock()
+    private static var lastHash: UInt64?
+    private static var lastWriteAt: Date?
+
+    /// 内容哈希：FNV-1a，字段逐个喂。time 不算——只变时间不算变，
+    /// 否则「只在变化时写」永远不成立。statusBody/logs 全文都算：
+    /// 流量计数、RTT、回执、日志任何一处变了都值得让 App 看到；
+    /// 真空闲时它们不变，写盘就只剩 40 秒一次心跳。
+    private static func contentHash(_ m: Mirror) -> UInt64 {
+        var h: UInt64 = 1469598103934665603
+        func feed(_ text: String) {
+            for byte in text.utf8 { h = (h ^ UInt64(byte)) &* 1099511628211 }
+            h = (h ^ 0xff) &* 1099511628211   // 字段分隔，防拼接歧义
+        }
+        feed(m.mode)
+        feed(m.running ? "1" : "0")
+        feed(m.coreError)
+        feed(m.statusBody)
+        feed(m.logs)
+        // messages/reads/writes 是易变计数，不算内容变化：App 每问一次
+        // 消息计数就变，算进去的话前台轮询期间快照照样每次巡检都写。
+        if let reply = m.reply {
+            feed(reply.id); feed(reply.ok ? "1" : "0"); feed(reply.text)
+        }
+        return h
+    }
+
+    /// 写快照。force=false（巡检路径）：内容没变且距上次写 <40 秒就跳过
+    /// ——空闲巡检退避到 60 秒时，靠 40 秒心跳保证 App 读到的快照年龄
+    /// 永远 <~70 秒（巡检间隔 60 + leeway），App 的过期阈值按这个定（80 秒）。
+    /// force=true（启动/停止/报错）：无条件写，这些时刻 App 必须立刻看到。
+    /// 返回是否真写了。
+    @discardableResult
+    static func write(_ mirror: Mirror, force: Bool = false) -> Bool {
+        guard let url = fileURL else { return false }
+        writeLock.lock(); defer { writeLock.unlock() }
+        let hash = contentHash(mirror)
+        if !force, hash == lastHash,
+           FileManager.default.fileExists(atPath: url.path),
+           let at = lastWriteAt, mirror.time.timeIntervalSince(at) < 40 {
+            return false
+        }
+        guard let data = try? JSONEncoder().encode(mirror) else { return false }
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
         SharedDirectory.protect(url)
+        lastHash = hash
+        lastWriteAt = mirror.time
+        return true
     }
 
     static func read() -> Mirror? {
@@ -195,6 +243,10 @@ enum MirrorStore {
     /// 断开/新连接前清掉：旧快照留着会被当成新会话的活状态读（running=true、
     /// actual=上一个节点），这正是「切了节点实际还是上一个」的来源之一。
     static func clear() {
+        writeLock.lock()
+        lastHash = nil
+        lastWriteAt = nil
+        writeLock.unlock()
         guard let url = fileURL else { return }
         try? FileManager.default.removeItem(at: url)
     }

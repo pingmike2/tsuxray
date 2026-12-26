@@ -102,7 +102,10 @@ enum ConfigBuilder {
         case 1: return "block"
         case 2: return "direct"
         case 3: return "tunnel"
-        default: return "block"
+        // 自动档：不把 ::/0 装进适配器，v6 走物理网卡（build25）。
+        // 自动=block 会让全部 v6 包进扩展被拒，应用反复重试，锁屏也
+        // 持续唤醒扩展。要防泄漏选「禁止」。设置哪档就执行哪档。
+        default: return "direct"
         }
     }
 
@@ -164,6 +167,25 @@ enum ConfigBuilder {
         // 长视频
         "bilibili.com", "hdslb.com", "bilivideo.com",
         "iqiyi.com", "iqiyipic.com", "youku.com", "ykimg.com", "mgtv.com",
+        // build32: neverConnect completeness. These are CN services whose
+        // traffic is direct in domestic mode anyway (core domestic=cn by IP);
+        // listing the suffix also lets the system refuse to wake the tunnel
+        // for them when the extension is dead, and pins their CDN answers
+        // outside. Ambiguous global brands are deliberately excluded.
+        "baidu.com", "bdstatic.com", "bdimg.com", "qq.com", "gtimg.com",
+        "qpic.cn", "weixin.qq.com", "alipay.com", "taobao.com",
+        "tmall.com", "alicdn.com", "jd.com",
+        "jdimg.com", "360buyimg.com", "pinduoduo.com", "yangkeduo.com",
+        "pddpic.com", "meituan.com", "meituan.net", "dianping.com",
+        "dpfile.com", "ele.me", "163.com", "126.com", "netease.com",
+        "sina.com.cn", "sinaimg.cn", "weibo.com", "zhihu.com", "zhimg.com",
+        "xiaohongshu.com", "xhscdn.com", "douban.com", "huya.com",
+        "douyu.com", "acfun.cn", "amap.com",
+        "autonavi.com", "12306.cn", "gov.cn", "edu.cn",
+        "icbc.com.cn", "ccb.com", "abchina.com", "boc.cn", "bankcomm.com",
+        "cmbchina.com", "pingan.com", "sf-express.com", "cainiao.com",
+        "sogou.com", "360.cn", "xunlei.com",
+        "feishu.cn", "dingtalk.com", "kuaishouzt.com",
     ]
 
     /// 多节点配置：nodes = ["tsubasa://…"] + active + [lanes]，规则第三栏写 lane 名。
@@ -200,28 +222,46 @@ enum ConfigBuilder {
         // 1380 的隧道包 + 60 > 1400 会被 DF 丢，大包（视频）就断；
         // 1280 留足余量，小包网页不受影响。
         out += "tun-mtu = 1280\n"
-        out += "transport = \"\(activeNode.transport == "tcp" ? "tcp" : "udp")\"\n"
+        // transport 只在节点 URI 里写（312: auto->faketcp-auto）。顶层再写
+        // tcp/udp 会覆盖/降级，且 tcp 通道 312 已移除。
         // 按设备物理内存挑一档：3GB 的 iPhone 上 8 路 + 3M 窗口白占扩展那 50MB 额度，
         // 6GB 以上则反过来嫌小。中等内存保持原值。
-        let memGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
-        let maxPaths = memGB >= 6 ? 8 : (memGB >= 4 ? 4 : 2)
-        let connWindow = memGB >= 6 ? "6M" : (memGB >= 4 ? "3M" : "1M")
-        out += "paths = \(max(1, min(maxPaths, activeNode.paths)))\n"
+        // paths 按用户设置原样执行（1...8）：此前按物理内存钳制，且
+        // physicalMemory 是字节、除 2^30 得 GiB，6GB 机型只有约 5.5，
+        // 永远够不到 >=6，设置 >4 被静默钳成 4（4GB 机型钳成 2）。
+        let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
+        let connWindow = memGiB >= 3.5 ? "3M" : "1M"
+        out += "paths = \(max(1, min(8, settings.paths)))\n"
+        // keepalive 60s（build25）：路径探活已保 NAT 并测活，每客户端
+        // 再每 15s 发 keepalive 纯属多唤醒射频。312 的 rest/KeepOpen
+        // 按这个间隔走。
+        out += "keepalive = \"60s\"\n"
         // conn-window 不写：核心按内存上限（SetMemoryLimit 18MB）的四分之一
         // 自动算（下限 256K、上限它自己的 32MB），写死反而绕开内存感知，
         // 在 50MB 扩展额度里容易被 jetsam 杀。reorder 同理用核心默认
         // （开、等 40ms、深 256），配置里不写。
-        out += "tcp-insecure = true\n"
-        let sni = sniServerName(activeNode.server)
-        if !sni.isEmpty { out += "tcp-sni = \"\(tomlEscape(sni))\"\n" }
+        // tcp-sni/tcp-insecure 是已移除 TCP 通道的死键，不再写。
         // fec target 是用户手填的字符串：解析不出或超出核心认的 [0, 1) 就退回默认，
         // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
         let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
-        out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\ntarget = \(fecTarget)\n"
+        out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\nharq = true\ntarget = \(fecTarget)\n"
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
         // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
-        out += "\n[cc]\nenabled = \(activeNode.cc)\n"
+        // cc=auto（params ccMode=auto）：按上次实测丢包决定——TunnelManager 把
+        // /status 的 loss_pct（百分数值）存进 UserDefaults lastLossPct，
+        // >=2% 开、<2% 关、没数据关（Copa 默认关）。
+        let ccEnabled: Bool
+        if activeNode.ccMode == "auto" {
+            if UserDefaults.standard.object(forKey: "lastLossPct") != nil {
+                ccEnabled = UserDefaults.standard.double(forKey: "lastLossPct") >= 2.0
+            } else {
+                ccEnabled = false
+            }
+        } else {
+            ccEnabled = activeNode.cc
+        }
+        out += "\n[cc]\nenabled = \(ccEnabled)\n"
         out += "\n[streams]\ntcp = \(activeNode.streams)\n"
 
         var lanes: [String: String] = [:]
@@ -386,11 +426,6 @@ enum ConfigBuilder {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
-        // 视频类 app 默认先试 QUIC（UDP/443）。隧道里 UDP 走用户态栈、不参与 streams
-        // 的重传/窗口那套，实测比 TCP 慢一截。拒掉 443 的 UDP，逼它们回落到 TCP。
-        if settings.blockUDP443 {
-            out.append(["type": "field", "network": "udp", "port": "443", "outboundTag": "block"])
-        }
         // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
         if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])

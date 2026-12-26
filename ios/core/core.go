@@ -69,7 +69,9 @@ func SetMemoryLimit(megabytes int) { debug.SetGCPercent(25); yam.SetMemoryLimit(
 // ReleaseMemory hands back to the system the pages Go has freed but is still
 // holding. SetMemoryLimit only makes the collector run earlier: the runtime
 // keeps the arenas it got, and a packet tunnel extension is killed by jetsam
-// on the footprint, not on the heap. Called every half minute while running.
+// on the footprint, not on the heap. The extension calls it only when the
+// process footprint exceeds 16 MB, never on an unconditional timer (the
+// core itself also settles once after start, yamabiko settle).
 func ReleaseMemory() {
 	runtime.GC()
 	debug.FreeOSMemory()
@@ -141,6 +143,7 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 	stop := make(chan struct{})
 	go func() {
 		defer close(stop)
+		consecutiveErrs := 0
 		for {
 			pkt, rerr := dev.ReadPacket()
 			// ErrNoPacket 只是「这 200ms 没包」（读是带超时的非阻塞轮询），
@@ -150,8 +153,21 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 				continue
 			}
 			if rerr != nil {
-				return
+				// 睡眠/唤醒后 utun 读可能瞬时报错。以前直接 return，读包
+				// goroutine 永久退出：显示连着、包进不来，非进 App 不恢复。
+				// dev 没关就退避重试，连续 50 次才认死，防 fd 真失效空转。
+				if dev.isClosed() {
+					return
+				}
+				consecutiveErrs++
+				if consecutiveErrs >= 50 {
+					Trace("go: utun read gave up after 50 errors: " + rerr.Error())
+					return
+				}
+				time.Sleep(200 * time.Millisecond)
+				continue
 			}
+			consecutiveErrs = 0
 			if len(pkt) == 0 {
 				continue
 			}
@@ -173,7 +189,7 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 	// 死了也能从 trace 里看出是在内存涨到哪一步时没的。
 	// 数据面计数：每 2 秒一行，能分清「一个包没从适配器读到」和「读到了但写不回去」。
 	go func() {
-		for i := 0; i < 300; i++ {
+		for i := 0; i < 30; i++ {
 			time.Sleep(2 * time.Second)
 			r, w, re, we := dev.counters()
 			if r == 0 && w == 0 && re == "" && we == "" && i%2 == 0 {
@@ -183,7 +199,7 @@ func StartTsubasaFD(config, stateDir string, fd int) (out string, err error) {
 		}
 	}()
 	go func() {
-		for i := 0; i < 70; i++ {
+		for i := 0; i < 20; i++ {
 			var m runtime.MemStats
 			runtime.ReadMemStats(&m)
 			Trace(fmt.Sprintf("go: heap=%dMB sys=%dMB goroutines=%d",
@@ -380,7 +396,13 @@ func TsubasaProbe(nodesJSON string) string {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			cfg := relay.Config{PSK: crypto.DerivePSK(n.Password), MaxWire: 1452, Obfs: n.Obfs}
+			// 312 起没有 TCP 通道：tcp/auto 按核心的映射走 udp，
+			// faketcp/faketcp-auto 原样。Probe 本身只发 UDP 握手。
+			transport := n.Transport
+			if transport == "" || transport == "auto" || transport == "tcp" {
+				transport = "udp"
+			}
+			cfg := relay.Config{PSK: crypto.DerivePSK(n.Password), MaxWire: 1452, Obfs: n.Obfs, Transport: transport}
 			if n.Obfs {
 				cfg.ObfsPrefix = "tls"
 			}
@@ -390,8 +412,6 @@ func TsubasaProbe(nodesJSON string) string {
 			}
 			// via（中转链）核心自己的 /nodes 探测也不测：relay.Config 没有它的位置，
 			// 真正连接时它走的是另一条路（nodeBuild.Via）。这种节点测速会显示超时。
-			// 312.25 起没有 tcp 传输（读成 udp），Probe 也不再收 transport / tls 配置；
-			// n.Transport 这个探测里用不上了。
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if rtt, err := relay.Probe(ctx, n.Server, cfg); err == nil {

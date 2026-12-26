@@ -10,7 +10,9 @@ struct TsuXrayApp: App {
             ContentView()
                 .environmentObject(state)
                 .environmentObject(tunnel)
-                .task { await tunnel.load() }
+                .task {
+                    await tunnel.load()
+                }
         }
     }
 }

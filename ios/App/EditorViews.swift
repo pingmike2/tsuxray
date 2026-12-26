@@ -12,7 +12,7 @@ struct NodeEditorView: View {
     private let types = ["tsubasa", "vless", "vmess", "trojan", "ss", "socks"]
     private let networks = ["tcp", "ws", "grpc", "http"]
     private let securities = ["", "tls", "reality"]
-    private let transports = ["auto", "udp", "tcp", "faketcp", "faketcp-auto"]
+    private let transports = ["auto", "udp", "faketcp", "faketcp-auto"] // 312 无 tcp 通道，旧 tcp 导入时归一 faketcp
 
     init(node: Node) {
         _node = State(initialValue: node)
@@ -50,11 +50,19 @@ struct NodeEditorView: View {
                                 .font(.caption).foregroundColor(.secondary)
                         }
                         Toggle("Streams (TCP 绕 FEC)", isOn: $node.streams)
-                        Toggle("Copa 拥塞控制", isOn: $node.cc)
+                        Picker("Copa 拥塞控制", selection: Binding(
+                            get: { node.ccMode }, set: { node.ccMode = $0 })) {
+                            Text("自动").tag("auto")
+                            Text("开").tag("on")
+                            Text("关").tag("off")
+                        }
+                        if node.ccMode == "auto" {
+                            Text("自动：按上次实测丢包决定，丢包 ≥2% 开 Copa，没数据关（默认关）")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
                         Picker("传输", selection: $node.transport) {
                             ForEach(transports, id: \.self) { Text($0).tag($0) }
                         }
-                        Stepper("多路径 paths: \(node.paths)", value: $node.paths, in: 1...8)
                     }
                     Section(
                         header: Text("rc.3 / 300.04 服务端"),
@@ -195,7 +203,19 @@ struct SettingsView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
 
-                Section(header: Text("多路径并发")) { Stepper("paths: \(state.activeNode?.paths ?? 4)", value: Binding(get:{state.activeNode?.paths ?? 4}, set:{v in if let id=state.activeNodeID, let i=state.nodes.firstIndex(where:{$0.id==id}){state.nodes[i].paths=v}}), in: 1...8) }
+                Section(header: Text("多路径并发")) {
+                    Stepper("paths: \(state.settings.paths)", value: $state.settings.paths, in: 1...8)
+                        .onChange(of: state.settings.paths) { _ in
+                            // 连接中改全局 paths：顶层配置只有重启核心才生效，强制重启隧道。
+                            if tunnel.connected, let node = state.activeNode {
+                                tunnel.restartForPathsChange(node: node, settings: state.settings,
+                                                             nodes: state.nodes, groups: state.groups)
+                            }
+                        }
+                    Text("全局设置，所有节点共用；连接中修改会自动重连生效。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+
                 Section(header: Text("IPv6")) {
                     Picker("IPv6", selection: $state.settings.ipv6Mode) {
                         ForEach(0..<Settings.ipv6Modes.count, id: \.self) {
@@ -229,11 +249,6 @@ struct SettingsView: View {
                         .keyboardType(.decimalPad)
                 }
 
-                Section(header: Text("连接优化")) {
-                    Toggle("拒绝 UDP/443（逼应用回 TCP 走 streams，普通节点）",
-                           isOn: $state.settings.blockUDP443)
-                    Toggle("丢包时提示开 Copa", isOn: $state.settings.autoCC)
-                }
 
                 Section(header: Text("分流诊断")) {
                     NavigationLink("看域名走了哪条路（抖音/短剧慢先查这里）") {
