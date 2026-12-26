@@ -7,6 +7,7 @@ import SwiftUI
 /// 可以单独问一个名字的走向，不问任何人（用的是已经记住的判定）。
 struct DiagnosticsView: View {
     @EnvironmentObject var tunnel: TunnelManager
+    @EnvironmentObject var state: AppState
 
     @State private var enabled = true
     @State private var stats: [String: Any] = [:]
@@ -35,8 +36,9 @@ struct DiagnosticsView: View {
                 Section { Text("核心没开名字 DNS（names desk off）").foregroundColor(.secondary) }
             }
 
-            if !recent.isEmpty {
-                Section(header: Text("最近的域名（\(recent.count) 条）")) {
+            Section(header: Text("最近的域名（\(recent.count) 条）"), footer: Text("手动拉取核心实际问过 DNS 的域名；查域名不会新增。")) {
+                    Button(loading ? "拉取中…" : "手动拉取最近域名") { Task { await load() } }
+                        .disabled(loading)
                     ForEach(recent) { item in
                         VStack(alignment: .leading, spacing: 2) {
                             HStack {
@@ -61,7 +63,6 @@ struct DiagnosticsView: View {
                             }
                         }
                     }
-                }
             }
 
             if !stats.isEmpty {
@@ -81,8 +82,7 @@ struct DiagnosticsView: View {
             }
         }
         .navigationTitle("分流诊断")
-        .onAppear { Task { await load() } }
-        .refreshable { await load() }
+        
         .toolbar {
             Button("刷新") { Task { await load() } }
         }
@@ -111,22 +111,32 @@ struct DiagnosticsView: View {
     }
 
     private func tryName() async {
-        guard let answer = await tunnel.controlPublic("GET", "/names/try?name=\(query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query)") else {
-            tried = "扩展没回"
+        // build57: 先拿当前规则直接判定（展开在线规则的本地缓存，
+        // 不联网、不依赖核心记住的判定）。tiktok.com 这类没被问过的
+        // 域名以前永远显示「没有规则覆盖」，其实 TikTok 组明明命中。
+        let domain = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let hit = RuleEvaluator.evaluate(domain: domain, settings: state.settings,
+                                            groups: state.groups, nodes: state.nodes) {
+            tried = "\(domain) → \(hit.actionText)\n命中：\(hit.detail)"
+            return
+        }
+        // 本地规则没命中，再问核心记住的判定（probe 结果等）
+        guard let answer = await tunnel.controlPublic("GET", "/names/try?name=\(domain.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? domain)") else {
+            tried = "\(domain)：本地规则未命中，核心也没回"
             return
         }
         guard answer.status == 200,
               let data = answer.body.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
-            tried = "核心回了 HTTP \(answer.status)"
+            tried = "\(domain)：本地规则未命中，核心回了 HTTP \(answer.status)"
             return
         }
         let verdict = (json["verdict"] as? String) ?? ""
         let by = (json["by"] as? String) ?? ""
         tried = verdict.isEmpty && by.isEmpty
-            ? "还没有判定过这个域名（没被问过，也没有规则覆盖）"
-            : "\(query) → \(verdict.isEmpty ? "未定" : verdict)（\(by.isEmpty ? "无规则" : by)）"
+            ? "\(domain)：本地规则未命中，也没有记住的判定（将走漏网之鱼/默认）"
+            : "\(domain) → \(verdict.isEmpty ? "未定" : verdict)（核心记住的判定：\(by.isEmpty ? "无规则" : by)）"
     }
 }
 

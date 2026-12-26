@@ -151,7 +151,7 @@ enum ConfigBuilder {
         "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15",
     ]
 
-    /// 「国内直连」模式下自动补的直连域名（视频/短剧为主）。
+    /// 「自动分流」模式下自动补的直连域名（视频/短剧为主）。
     /// 依据官方 docs/routing.md：名字探针看的是答案是否落在 cn 注册网段里，
     /// 而国内视频 CDN 大量用注册在海外的段（阿里 CDN 163.181/16、155.102/16、
     /// 8.25/16，字节 8.45.176/24 等）→ 被判 foreign 走隧道。给站点写一条
@@ -213,7 +213,7 @@ enum ConfigBuilder {
         // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
         out += "mode = \"adapter\"\n"
         // 系统 DNS：核心默认塞 1.1.1.1 / 8.8.8.8 给系统，国内站点会被解析到海外 CDN
-        // 边缘，虽然直连但很慢（这也是「国内直连不如 Loon」的来源）。国内直连模式下
+        // 边缘，虽然直连但很慢（这也是「自动分流不如 Loon」的来源）。自动分流模式下
         // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
         let dnsList = settings.ruleMode == 0 ? ["223.5.5.5", "119.29.29.29"] : ["1.1.1.1", "8.8.8.8"]
         out += "dns = [\(dnsList.map { "\"\($0)\"" }.joined(separator: ", "))]\n"
@@ -226,12 +226,12 @@ enum ConfigBuilder {
         // tcp/udp 会覆盖/降级，且 tcp 通道 312 已移除。
         // 按设备物理内存挑一档：3GB 的 iPhone 上 8 路 + 3M 窗口白占扩展那 50MB 额度，
         // 6GB 以上则反过来嫌小。中等内存保持原值。
-        // paths 按用户设置原样执行（1...8）：此前按物理内存钳制，且
+        // paths 按用户设置原样执行（1...4）：此前按物理内存钳制，且
         // physicalMemory 是字节、除 2^30 得 GiB，6GB 机型只有约 5.5，
         // 永远够不到 >=6，设置 >4 被静默钳成 4（4GB 机型钳成 2）。
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
         let connWindow = memGiB >= 3.5 ? "3M" : "1M"
-        out += "paths = \(max(1, min(8, settings.paths)))\n"
+        out += "paths = \(max(1, min(4, settings.paths)))\n"
         // keepalive 60s（build25）：路径探活已保 NAT 并测活，每客户端
         // 再每 15s 发 keepalive 纯属多唤醒射频。312 的 rest/KeepOpen
         // 按这个间隔走。
@@ -277,11 +277,17 @@ enum ConfigBuilder {
 
         out += "\n[route]\n"
         out += "ipv6 = \"\(ipv6Route(settings))\"\n"
-        // 国内直连：ruleMode 0（国内直连）时 route.domestic = "cn"，让核心把
+        // 自动分流：ruleMode 0（自动分流）时 route.domestic = "cn"，让核心把
         // 国内 IP 段（约 5500 条，实测 0.2s）排到隧道外；全局代理/全局直连写
         // "none" 关掉。china-direct 是旧写法（核心还读），新配置只写 domestic，
         // 两者同时出现核心会拒。之前为了排查内存被一律关掉，等于强制全局。
-        out += "domestic = \"\(settings.ruleMode == 0 ? "cn" : "none")\"\n"
+        // build56: 全球直连表里有 GEOIP,CN(原 cncidr 5404 条的等价合并)时,
+        // tsubasa 也开 domestic=cn 让它真生效, 不只靠 ruleMode==0;
+        // 用户删掉全球直连表则没有这条, 仍按模式走。
+        let hasGeoIPCNDirect = rules.contains {
+            $0.kind == .geoip && $0.value == "cn" && $0.action == "direct"
+        }
+        out += "domestic = \"\(settings.ruleMode == 0 || hasGeoIPCNDirect ? "cn" : "none")\"\n"
         // 局域网/保留网段不进隧道（官方 routing.md：route.direct 在任何系统上都有效，
         // 而名单里写 cidr 只认 Windows/Linux）。这些段不在 cn 注册表里，不写就全被
         // split=client 当成"其他"送进隧道：手机访问路由器/NAS/打印机全废。
@@ -294,13 +300,16 @@ enum ConfigBuilder {
         // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
         out += "split = \"client\"\n"
         var goLines = rules.compactMap { rule -> String? in
+            // 在线全球直连已含局域网 CIDR（build55 合并内置），route.direct
+            // 上面已写同一份，展开的重复行不再写第二遍。
+            if rule.expanded, rule.kind == .cidr, lanCIDRs.contains(rule.value) { return nil }
             if rule.groupName != nil {
                 // 组名就是 lane；地址规则在适配器模式下不能指 lane，会被跳过。
                 return rule.yamabikoLine(lane: lanes[rule.groupName ?? ""] ?? "proxy")
             }
             return rule.yamabikoLine(lane: nil)
         }
-        // 国内直连模式：补上国内视频/短剧服务的直连规则。
+        // 自动分流模式：补上国内视频/短剧服务的直连规则。
         // 官方 docs/routing.md：名字探针（names.auto）是拿「隧道里问出来的答案是否
         // 落在 cn 网段表」来判国内外的，而抖音/字节的 CDN 地址大多注册在海外
         // （阿里 CDN 163.181.0.0/16、155.102.0.0/16、8.25.0.0/16 等都不在表里），
@@ -314,6 +323,9 @@ enum ConfigBuilder {
                 if !covered { goLines.append("suffix,\(suffix),direct") }
             }
         }
+        // 合并表重叠行去重(保序), 配置不重复写
+        var seenGo = Set<String>()
+        goLines = goLines.filter { seenGo.insert($0).inserted }
         if !goLines.isEmpty {
             let lines = goLines.map { "\"\(tomlEscape($0))\"" }.joined(separator: ", ")
             out += "rules = [\(lines)]\n"
@@ -471,6 +483,8 @@ enum ConfigBuilder {
                 if pendingTarget != target { flushPending(); pendingTarget = target }
                 if seenIPs.insert(value).inserted { pendingIPs.append(value) }
             case .cidr:
+                // 在线全球直连含局域网 CIDR（build55），上面已有一条局域网直连，不重复
+                if rule.expanded, lanCIDRs.contains(rule.value) { continue }
                 if pendingTarget != target { flushPending(); pendingTarget = target }
                 if seenIPs.insert(rule.value).inserted { pendingIPs.append(rule.value) }
             case .match:

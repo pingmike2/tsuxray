@@ -204,7 +204,7 @@ struct SettingsView: View {
                 }
 
                 Section(header: Text("多路径并发")) {
-                    Stepper("paths: \(state.settings.paths)", value: $state.settings.paths, in: 1...8)
+                    Stepper("paths: \(state.settings.paths)", value: $state.settings.paths, in: 1...4)
                         .onChange(of: state.settings.paths) { _ in
                             // 连接中改全局 paths：顶层配置只有重启核心才生效，强制重启隧道。
                             if tunnel.connected, let node = state.activeNode {
