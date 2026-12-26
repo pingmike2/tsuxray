@@ -369,10 +369,6 @@ func TsubasaProbe(nodesJSON string) string {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			transport := n.Transport
-			if transport == "" || transport == "auto" {
-				transport = "udp"
-			}
 			cfg := relay.Config{PSK: crypto.DerivePSK(n.Password), MaxWire: 1452, Obfs: n.Obfs}
 			if n.Obfs {
 				cfg.ObfsPrefix = "tls"
@@ -383,7 +379,8 @@ func TsubasaProbe(nodesJSON string) string {
 			}
 			// via（中转链）核心自己的 /nodes 探测也不测：relay.Config 没有它的位置，
 			// 真正连接时它走的是另一条路（nodeBuild.Via）。这种节点测速会显示超时。
-			// 312.25 起没有 tcp 传输（读成 udp），Probe 也不再收 transport / tls 配置。
+			// 312.25 起没有 tcp 传输（读成 udp），Probe 也不再收 transport / tls 配置；
+			// n.Transport 这个探测里用不上了。
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if rtt, err := relay.Probe(ctx, n.Server, cfg); err == nil {
