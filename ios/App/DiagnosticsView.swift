@@ -3,7 +3,7 @@ import SwiftUI
 /// 分流诊断：直接问核心的 /names 与 /names/try（官方 docs/routing.md 里那两页）。
 ///
 /// 规则到底把某个域名判成了直连还是隧道，以前只能靠猜。核心的 /names 给出
-/// 最近被问过的域名、各自走了哪条路、是哪条规则（或 probe）定的；/names/try
+/// 最近被问过的域名、各自走了哪条路、是哪条规则（或检查出口）定的；/names/try
 /// 可以单独问一个名字的走向，不问任何人（用的是已经记住的判定）。
 struct DiagnosticsView: View {
     @EnvironmentObject var tunnel: TunnelManager
@@ -49,7 +49,7 @@ struct DiagnosticsView: View {
                                     .foregroundColor(item.verdictColor)
                             }
                             if !item.by.isEmpty {
-                                Text("判定：\(item.by)").font(.caption2).foregroundColor(.secondary)
+                                Text("判定：\(item.byText)").font(.caption2).foregroundColor(.secondary)
                             }
                             if !item.asked.isEmpty {
                                 Text("问的解析器：\(item.asked)").font(.caption2).foregroundColor(.secondary)
@@ -120,7 +120,7 @@ struct DiagnosticsView: View {
             tried = "\(domain) → \(hit.actionText)\n命中：\(hit.detail)"
             return
         }
-        // 本地规则没命中，再问核心记住的判定（probe 结果等）
+        // 本地规则没命中，再问核心记住的判定（检查出口结果等）
         guard let answer = await tunnel.controlPublic("GET", "/names/try?name=\(domain.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? domain)") else {
             tried = "\(domain)：本地规则未命中，核心也没回"
             return
@@ -133,10 +133,13 @@ struct DiagnosticsView: View {
             return
         }
         let verdict = (json["verdict"] as? String) ?? ""
-        let by = (json["by"] as? String) ?? ""
+        let byRaw = (json["by"] as? String) ?? ""
+        let by = byRaw == "probe" ? "检查出口" : byRaw
+        let verdictText = ["domestic": "国内(检查出口)", "foreign": "国外(检查出口)",
+                           "direct": "直连", "proxy": "隧道", "block": "拦截"][verdict] ?? verdict
         tried = verdict.isEmpty && by.isEmpty
-            ? "\(domain)：本地规则未命中，也没有记住的判定（将走漏网之鱼/默认）"
-            : "\(domain) → \(verdict.isEmpty ? "未定" : verdict)（核心记住的判定：\(by.isEmpty ? "无规则" : by)）"
+            ? "\(domain)：本地规则未命中，也没有记住的判定（无兜底组，将走首页节点）"
+            : "\(domain) → \(verdict.isEmpty ? "未定" : verdictText)（核心记住的判定：\(by.isEmpty ? "无规则" : by)）"
     }
 }
 
@@ -165,11 +168,14 @@ struct NameDecision: Identifiable {
         case "direct": return "直连"
         case "proxy": return "隧道"
         case "block": return "拦截"
-        case "domestic": return "国内(probe)"
-        case "foreign": return "国外(probe)"
+        case "domestic": return "国内(检查出口)"
+        case "foreign": return "国外(检查出口)"
         default: return verdict.isEmpty ? "未定" : verdict
         }
     }
+
+    /// 核心 by=probe 是出口检查（测节点通不通、出口在哪），显示改名「检查出口」。
+    var byText: String { by == "probe" ? "检查出口" : by }
 
     var verdictColor: Color {
         switch verdict {

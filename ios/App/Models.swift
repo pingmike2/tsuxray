@@ -175,7 +175,10 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     }
 }
 
-/// 在线分流策略组（与仓库 rules/rules.json v7 一致，顺序即匹配顺序）。
+/// 在线分流策略组（与仓库 rules/rules.json v10 一致，顺序即匹配顺序）。
+/// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
+/// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
+/// v9: 去掉 IP检测 / 节点选择两组，其流量未被其他组覆盖的走首页节点。
 /// v7: 原默认在线规则 Loyalsoldier 四表已合并进分组表——apple/icloud 进
 /// 苹果服务(225 条, 默认直连)、lancidr 进全球直连; cncidr 5404 条不逐条
 /// 嵌入, 由全球直连的 GEOIP,CN + 核心 domestic=cn 等价承接(省扩展内存)。
@@ -194,20 +197,19 @@ enum OnlineRuleGroups {
         Spec(name: "OpenAI", slug: "openai", behavior: "classical", action: "OpenAI"),
         Spec(name: "Antigravity", slug: "antigravity", behavior: "classical", action: "Antigravity"),
         Spec(name: "油管视频", slug: "youtube", behavior: "classical", action: "油管视频"),
-        Spec(name: "IP检测", slug: "ip-check", behavior: "classical", action: "IP检测"),
         Spec(name: "奈飞视频", slug: "netflix", behavior: "classical", action: "奈飞视频"),
         Spec(name: "TikTok", slug: "tiktok", behavior: "classical", action: "TikTok"),
         Spec(name: "国外媒体", slug: "foreign-media", behavior: "classical", action: "国外媒体"),
-        Spec(name: "节点选择", slug: "node-select", behavior: "classical", action: "节点选择"),
     ]
     static var selectableNames: [String] {
-        specs.filter { $0.action != "DIRECT" && $0.action != "REJECT" }.map(\.name) + ["漏网之鱼"]
+        specs.filter { $0.action != "DIRECT" && $0.action != "REJECT" }.map(\.name)
     }
     static var providers: [RuleProvider] {
         specs.map { RuleProvider(name: "tsuxray-" + $0.slug, url: base + $0.slug + ".txt", behavior: $0.behavior) }
     }
     static var manualRules: String {
-        (specs.map { "RULE-SET,tsuxray-\($0.slug),\($0.action)" } + ["MATCH,漏网之鱼"]).joined(separator: "\n")
+        // 无 MATCH 兜底行：未命中走首页节点（见上 v10 说明）
+        specs.map { "RULE-SET,tsuxray-\($0.slug),\($0.action)" }.joined(separator: "\n")
     }
 
     /// build53 迁移：旧 Loyalsoldier 预设（apple/icloud/lancidr/cncidr）或旧三表
@@ -216,6 +218,33 @@ enum OnlineRuleGroups {
     /// 分组页有组名、在线规则却还是旧表，tiktok.com 无规则覆盖。
     /// 已是分组版的只补缺的组（顺序按 specs），不动已有选择。
     static func migrate(settings: inout Settings) {
+        // build62/v9: 已去掉的 IP检测 / 节点选择，旧设置里的 provider 与
+        // RULE-SET 行一并清掉，否则还会去拉已删除的表、分组页留空组。
+        let removedSlugs: Set<String> = ["ip-check", "node-select"]
+        // build64/v10: 漏网之鱼兜底组已去掉，旧设置里的 MATCH,漏网之鱼
+        // 行清掉，未命中改走首页节点；用户自己写的 MATCH,PROXY/DIRECT/
+        // REJECT/其他分组不动。
+        settings.manualRules = settings.manualRules
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+            .filter { line in
+                let parts = line.split(separator: ",").map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                return !(parts.count >= 2 && parts[0].uppercased() == "MATCH"
+                         && parts[1] == "漏网之鱼")
+            }
+            .joined(separator: "\n")
+        settings.providers.removeAll { provider in
+            removedSlugs.contains { slug in provider.name == "tsuxray-" + slug }
+        }
+        settings.manualRules = settings.manualRules
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+            .filter { line in
+                !removedSlugs.contains { line.contains("RULE-SET,tsuxray-\($0)") }
+            }
+            .joined(separator: "\n")
         let legacyNames: Set<String> = ["apple", "icloud", "lancidr", "cncidr",
                                         "tsuxray-proxy", "tsuxray-direct", "tsuxray-reject"]
         let legacy = settings.providers.isEmpty

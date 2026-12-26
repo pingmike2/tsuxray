@@ -54,6 +54,9 @@ final class AppState: ObservableObject {
     /// 在线分流的策略组自动建好（成员=全部节点，默认选当前节点），
     /// 用户在「分组」页给每组换节点或改直连；只补缺的，不动已有的选择。
     func seedOnlineGroups() {
+        // build62/v9: IP检测 / 节点选择已去掉，旧的同名在线组一并移除
+        // build64/v10: 漏网之鱼兜底组去掉，未命中走首页节点，同名组移除
+        groups.removeAll { $0.name == "IP检测" || $0.name == "节点选择" || $0.name == "漏网之鱼" }
         for name in OnlineRuleGroups.selectableNames
         where !groups.contains(where: { $0.name == name }) {
             groups.append(NodeGroup(name: name, nodeIDs: nodes.map(\.id),

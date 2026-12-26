@@ -299,6 +299,19 @@ enum ConfigBuilder {
         // NEIPv4Route 对象，扩展进程内存贴着 iOS 的 50MB 上限，一超就被 jetsam 杀掉
         // （没有任何痕迹，VPN 直接掉）。系统拒收长列表时官方也是退到这个模式。
         out += "split = \"client\"\n"
+        // build64: 漏网之鱼兜底组已去掉——在线分组规则不再带 MATCH 行，
+        // 未命中流量走核心默认出口，即首页选中的节点，不写 default-lane。
+        // 下面只承接用户手写的 MATCH,其他分组 / MATCH,REJECT（build63 的
+        // route.default-lane local patch 保留）；手写 MATCH,漏网之鱼 也
+        // 按无兜底处理（迁移已清行，这里再挡一层）。MATCH 直连 tsubasa
+        // 包模式无直连出口，仍走当前节点。
+        if let match = rules.last(where: { $0.kind == .match }) {
+            if let name = match.groupName, name != "漏网之鱼", let tag = lanes[name] {
+                out += "default-lane = \"\(tag)\"\n"
+            } else if match.action == "block" {
+                out += "default-lane = \"block\"\n"
+            }
+        }
         var goLines = rules.compactMap { rule -> String? in
             // 在线全球直连已含局域网 CIDR（build55 合并内置），route.direct
             // 上面已写同一份，展开的重复行不再写第二遍。
@@ -432,7 +445,9 @@ enum ConfigBuilder {
     }
 
     /// Clash 规则的顺序就是匹配顺序（先命中先用）；IPv6 禁止规则放在最前。
-    /// 有 MATCH 时它就是兜底，不再追加模式默认规则。
+    /// 在线分组规则无 MATCH 兜底（build64 去掉漏网之鱼）：未命中先过
+    /// 模式默认（自动分流的国内直连 / 全局直连），其余显式落 proxy，
+    /// 即首页选中的节点。用户手写 MATCH 时它就是兜底，不再追加模式默认。
     static func routingRules(_ settings: Settings, rules: [ManualRule],
                              tags: [String: String] = [:]) -> [[String: Any]] {
         var out: [[String: Any]] = [
@@ -471,8 +486,11 @@ enum ConfigBuilder {
 
         var hasMatch = false
         for rule in rules {
-            // 规则指向分组时出站是那个分组的 outbound；组没建/没节点就退回 PROXY。
-            let target = rule.groupName.flatMap { tags[$0] } ?? rule.action
+            // 规则指向分组时出站是那个分组的 outbound；组没建/没节点
+            // （含已去掉的漏网之鱼）退回 proxy，即首页节点——不能把
+            // "group:<名字>" 原样当 outboundTag，Xray 没有这个出站。
+            let target = rule.groupName.flatMap { tags[$0] }
+                ?? (rule.groupName != nil ? "proxy" : rule.action)
             switch rule.kind {
             case .domain, .suffix, .keyword, .geosite:
                 guard let matcher = rule.xrayDomain else { continue }
@@ -504,6 +522,10 @@ enum ConfigBuilder {
         }
         if settings.ruleMode == 2 {
             out.append(["type": "field", "network": "tcp,udp", "outboundTag": "direct"])
+        } else {
+            // 无 MATCH 兜底组：未命中任何分组的流量走首页节点（proxy
+            // 是首个出站，本来也是 Xray 默认，写显式行不靠出站顺序）。
+            out.append(["type": "field", "network": "tcp,udp", "outboundTag": "proxy"])
         }
         return out
     }
