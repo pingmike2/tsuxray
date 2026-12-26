@@ -53,7 +53,7 @@ func firstConfig(ctx context.Context, path, pasted, home string) error {
 	f.TunAddr = firstTunAddr(nodes)
 	f.Domestic = strings.ToLower(strings.TrimSpace(home))
 	f.Control = serviceControl
-	f.FECEnabled, f.FECMin, f.FECTarget = true, 1, 0.001 // as deploy/yamabiko.toml.example
+	f.FECEnabled, f.FECTarget = true, 0.001
 	text := composeTOML(f, "")
 	made, err := conf.Parse([]byte(text))
 	if err != nil {

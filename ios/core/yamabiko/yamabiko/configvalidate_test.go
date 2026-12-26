@@ -167,6 +167,8 @@ socks-listen = "127.0.0.1:1080"
 	}
 }
 
+
+// [apps] turned off is off, also beside an address rule, which needs no [apps].
 func TestAppsTurnedOffHaveNoSay(t *testing.T) {
 	for on, want := range map[string]approute.Bucket{"true": approute.Direct, "false": approute.Proxy} {
 		d, err := conf.Parse([]byte("[apps]\nenabled = " + on + "\ndirect = [\"game.exe\"]\n"))
@@ -299,10 +301,10 @@ tun-addr = "10.9.0.2/24"
 `
 	for name, extra := range map[string]string{
 		"the look with its name":                                       "look = \"quic\"\nlook-name = \"www.example.org\"\n",
-		"the TLS look over tcp":                                        "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\n",
+		"the TLS look of the TCP channel, read as UDP's":               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\ntcp-sni = \"www.example.org\"\ntcp-insecure = \"yes\"\n",
 		"the TLS look under TCP headers":                               "look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n",
 		"the look named for UDP where TCP headers are the fallback":    "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp-auto\"\n",
-		"the look named for UDP where TCP is the fallback":             "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"auto\"\n",
+		"the look named for UDP where the TCP channel was next":        "look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"auto\"\n",
 		"no look, written none":                                        "look = \"none\"\n",
 		"a name kept without the look, as a form keeps what was typed": "look = \"none\"\nlook-name = \"www.example.org\"\n",
 	} {
@@ -312,10 +314,8 @@ tun-addr = "10.9.0.2/24"
 	}
 	for name, tc := range map[string]struct{ extra, want string }{
 		"the look without a name":         {"look = \"quic\"\n", "look-name"},
-		"the QUIC look over tcp":          {"look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\n", `which is "tls"`},
-		"the TLS look over udp":           {"look = \"tls\"\nlook-name = \"www.example.org\"\n", `which is "quic"`},
+		"the TLS look with UDP first":     {"look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp-auto\"\n", `which is "quic"`},
 		"the QUIC look under TCP headers": {"look = \"quic\"\nlook-name = \"www.example.org\"\ntransport = \"faketcp\"\n", `which is "tls"`},
-		"a look and a TLS of its own":     {"look = \"tls\"\nlook-name = \"www.example.org\"\ntransport = \"tcp\"\ntcp-sni = \"www.example.org\"\n", "tcp-sni"},
 		"the look and the obfuscation":    {"look = \"quic\"\nlook-name = \"www.example.org\"\n[obfs]\nenabled = true\n", "obfuscation"},
 		"a look that is not one":          {"look = \"http\"\nlook-name = \"www.example.org\"\n", "look"},
 	} {

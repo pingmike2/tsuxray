@@ -41,6 +41,8 @@ import (
 	"time"
 
 	"golang.org/x/net/publicsuffix"
+
+	"github.com/AFK-in-RL/tsubasa/news"
 )
 
 // HostRouter makes and removes routes for single addresses.
@@ -187,6 +189,10 @@ type job struct {
 // Desk is the packet router. Make one with New, give it to the client as its
 // router, and run Run beside it.
 type Desk struct {
+	// News is told when there is more in Recent, and Learned when there is more
+	// to Remember.
+	News, Learned news.News
+
 	opt   Options
 	rules atomic.Pointer[Rules]
 
@@ -197,7 +203,9 @@ type Desk struct {
 	probes    map[string]*probe  // by site: the probe out for it, and who waits on it
 	confirm   map[string]bool    // names with a probe out that nobody waits on
 	settled   map[holdKey]settle // questions answered at home whose tunnel answers are to be dropped
-	learned   uint64             // bumped whenever a probe sorts a name or a site
+	learned   uint64             // bumped whenever there is more to Remember
+	due       time.Time          // when the first of what runs out does; zero: nothing does
+	sweeper   *time.Timer        // set for a while after
 	decisions map[string]*Decision
 	told      map[netip.Addr]told  // the name each address was last the answer for
 	cache     map[cacheKey]*cached // answers the tunnel brought, kept (cache.go)
@@ -239,7 +247,9 @@ func New(opt Options) *Desk {
 		renewals:  map[holdKey]renewal{},
 		wake:      make(chan struct{}, 1),
 		workers:   make(chan struct{}, maxWorkers),
+		sweeper:   time.NewTimer(time.Hour),
 	}
+	d.sweeper.Stop() // nothing runs out yet
 	d.rules.Store(opt.Rules)
 	return d
 }
@@ -247,7 +257,8 @@ func New(opt Options) *Desk {
 // SetRules replaces the rules, and reports whether they differ from those in
 // force. When they do, the addresses given out lately go at once as the new
 // ones say of their names, since who asked for one may keep it and ask no
-// more. Rules the same as those in force change nothing, so that saving other
+// more, and the answers of the names that go another way now are forgotten.
+// Rules the same as those in force change nothing, so that saving other
 // settings does not disturb the routes that connections are using.
 func (d *Desk) SetRules(r *Rules) bool {
 	if r == nil {
@@ -255,11 +266,18 @@ func (d *Desk) SetRules(r *Rules) bool {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if r.Same(d.rules.Load()) {
+	was := d.rules.Load()
+	if r.Same(was) {
 		return false
 	}
 	d.rules.Store(r)
-	now, was := d.opt.Now(), d.table.entries
+	for key := range d.cache {
+		v, rule := was.Match(key.name)
+		if now, by := r.Match(key.name); now != v || now == Proxy && by.Lane != rule.Lane {
+			delete(d.cache, key) // it goes another way now, and is asked for there
+		}
+	}
+	now, old := d.opt.Now(), d.table.entries
 	d.table.entries = map[netip.Addr]*entry{}
 	for a, t := range d.told {
 		if now.Sub(t.at) >= d.table.hold {
@@ -274,8 +292,8 @@ func (d *Desk) SetRules(r *Rules) bool {
 		d.table.learn(now, t.name, verdict, r.direct > 0, one)
 		d.table.place(now, lane, one)
 	}
-	d.enqueue(changed(was, d.table.entries), nil)
-	clear(d.cache) // answers asked under the old rules, which may send their names elsewhere
+	d.expireLocked(now.Add(d.table.hold))
+	d.enqueue(changed(old, d.table.entries), nil)
 	clear(d.renewals)
 	return true
 }
@@ -284,8 +302,7 @@ func (d *Desk) SetRules(r *Rules) bool {
 // them, and lets go of what has run out. It returns when ctx ends, after taking
 // out every route the desk made.
 func (d *Desk) Run(ctx context.Context) {
-	tick := time.NewTicker(30 * time.Second)
-	defer tick.Stop()
+	defer d.sweeper.Stop()
 	// Not the tunnel's: its routes may not be made yet, and a connection
 	// opened now would go beside it.
 	if w, ok := d.opt.Domestic.(interface{ Warm() }); ok {
@@ -306,18 +323,48 @@ func (d *Desk) Run(ctx context.Context) {
 			d.drain()
 			return
 		case <-d.wake:
-		case <-tick.C:
-			d.mu.Lock()
-			now := d.opt.Now()
-			d.enqueue(d.table.sweep(now), nil)
-			for k, st := range d.settled {
-				if !st.until.After(now) {
-					delete(d.settled, k)
-				}
-			}
-			d.sweepCacheLocked(now)
-			d.mu.Unlock()
+		case <-d.sweeper.C:
+			d.sweep()
 		}
+	}
+}
+
+// sweep lets go of what has run out, and is set for when the next thing does.
+func (d *Desk) sweep() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.opt.Now()
+	d.due = time.Time{}
+	d.enqueue(d.table.sweep(now), nil)
+	for _, e := range d.table.entries {
+		for _, until := range []time.Time{e.tunnelUntil, e.directUntil} {
+			if until.After(now) {
+				d.expireLocked(until)
+			}
+		}
+	}
+	for k, st := range d.settled {
+		if !st.until.After(now) {
+			delete(d.settled, k)
+		} else {
+			d.expireLocked(st.until)
+		}
+	}
+	d.sweepCacheLocked(now)
+	for _, c := range d.cache {
+		d.expireLocked(d.staleAt(c))
+	}
+	for _, r := range d.renewals {
+		d.expireLocked(r.until)
+	}
+}
+
+// expireLocked says that something runs out at at. What does so within the
+// half minute after goes with it.
+func (d *Desk) expireLocked(at time.Time) {
+	if d.due.IsZero() || at.Before(d.due) {
+		d.due = at
+		d.sweeper.Reset(at.Sub(d.opt.Now()) + 30*time.Second)
 	}
 }
 
@@ -611,6 +658,7 @@ func (d *Desk) RouteInbound(pkt []byte) (deliver bool) {
 		verdict = None
 	}
 	changes := d.table.learn(now, q.Name, verdict, rules.direct > 0, addrs)
+	d.expireLocked(now.Add(d.table.hold))
 	d.table.place(now, lane, addrs)
 	d.noteLocked(now, q, dec, addrs, changes)
 	d.keepLocked(q, u.Payload, now)
@@ -656,6 +704,7 @@ func (d *Desk) noteClassLocked(name string, domestic, known bool, now time.Time)
 	if known {
 		d.classes[name] = class{domestic: domestic, known: true, until: now.Add(classTTL)}
 		d.learned++
+		d.Learned.Tell()
 	} else {
 		d.stats.ProbesFailed++
 		d.classes[name] = class{until: now.Add(classRetry)}
@@ -706,6 +755,7 @@ func (d *Desk) probe(site, name string) {
 		prune(d.sites)
 		d.sites[site] = class{domestic: domestic, known: true, until: now.Add(classTTL)}
 		d.learned++
+		d.Learned.Tell()
 	}
 	var waiters []*held
 	if p != nil {
@@ -715,6 +765,7 @@ func (d *Desk) probe(site, name string) {
 				// Answered at home below: the tunnel's answers to it, those
 				// still to come, are dropped.
 				d.settled[key] = settle{w.q.Name, now.Add(settledTTL)}
+				d.expireLocked(now.Add(settledTTL))
 			}
 		}
 	}
@@ -833,6 +884,7 @@ func (d *Desk) resolve(u datagram, q question, verdict Verdict, by string, provi
 			}
 		}
 		changes := d.table.learn(now, q.Name, verdict, rules.direct > 0, addrs)
+		d.expireLocked(now.Add(d.table.hold))
 		d.noteLocked(now, q, dec, addrs, changes)
 		d.enqueue(changes, func() { d.answer(u, resp) })
 		d.mu.Unlock()
@@ -880,6 +932,7 @@ func typeName(t uint16) string {
 // noteLocked keeps what became of a name, for Recent. Only address questions
 // are kept, and a name nothing decided is kept only when a route came of it.
 func (d *Desk) noteLocked(now time.Time, q question, dec Decision, addrs []addrTTL, changes []change) {
+	d.News.Tell()
 	for _, a := range addrs {
 		if len(d.told) >= maxTold {
 			for old := range d.told { // any one: a connection asks for its name as it opens
@@ -1070,16 +1123,18 @@ type Sorted struct {
 	Until    time.Time `json:"u"`
 }
 
-// Memory is what the desk's probes have found that still holds: what a
-// restart would otherwise have to find again, a probe at a time.
+// Memory is what the desk's probes have found that still holds, and the
+// answers it keeps: what a restart would otherwise have to find again, a round
+// trip at a time.
 type Memory struct {
-	Names []Sorted `json:"names"`
-	Sites []Sorted `json:"sites"`
+	Names   []Sorted `json:"names"`
+	Sites   []Sorted `json:"sites"`
+	Answers []Answer `json:"answers"`
 }
 
-// Remember returns what the probes have found that still holds, and a number
-// that changes whenever they find more, so that a caller keeping it knows
-// when there is something new to keep.
+// Remember returns the desk's memory, and a number that changes whenever there
+// is more of it, so that a caller keeping it knows when there is something new
+// to keep.
 func (d *Desk) Remember() (Memory, uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -1094,6 +1149,10 @@ func (d *Desk) Remember() (Memory, uint64) {
 				*from.dst = append(*from.dst, Sorted{k, c.domestic, c.until})
 			}
 		}
+	}
+	d.sweepCacheLocked(now)
+	for _, c := range d.cache {
+		m.Answers = append(m.Answers, Answer{c.msg, c.at})
 	}
 	return m, d.learned
 }
@@ -1122,6 +1181,11 @@ func (d *Desk) Recall(m Memory) int {
 			}
 			prune(from.dst)
 			from.dst[e.Key] = class{domestic: e.Domestic, known: true, until: e.Until}
+			took++
+		}
+	}
+	for _, a := range m.Answers {
+		if d.recallLocked(a, now) {
 			took++
 		}
 	}

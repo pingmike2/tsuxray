@@ -90,10 +90,10 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		}
 	}
 	for _, key := range []string{
-		"calibrate", "pmtu", "verbose", "tcp-insecure", "reorder",
+		"calibrate", "pmtu", "verbose", "reorder",
 		"fec.enabled", "fec.harq", "cc.enabled", "cc.compete", "obfs.enabled",
 		"route.china-direct", "apps.enabled", "names.enabled", "names.auto", "names.remember",
-		"streams.tcp", "streams.udp", "gateway.enabled",
+		"streams.tcp", "streams.udp", "streams.http3", "gateway.enabled",
 	} {
 		if _, err := docBool(d, key); err != nil {
 			return err
@@ -125,16 +125,9 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		return fmt.Errorf("look = %q needs look-name, the server name to ask for", cfg.Look)
 	}
 	// A look is the browser's way of opening a connection over the transport in
-	// use: QUIC over UDP, TLS over TCP. With transport = "auto" it is named for
-	// the UDP attempt, and the TCP fallback takes the TLS one.
+	// use: QUIC over UDP, TLS under TCP headers.
 	if want := lookFor(tp); cfg.Look != "" && cfg.Look != want {
-		if want == "" {
-			return fmt.Errorf("look = %q: transport = %q has no look", cfg.Look, tp)
-		}
 		return fmt.Errorf("look = %q is not the look of transport = %q, which is %q", cfg.Look, tp, want)
-	}
-	if cfg.Look != "" && strings.TrimSpace(d.Str("tcp-sni", "")) != "" {
-		return fmt.Errorf("tcp-sni wraps the stream in a TLS of its own; with a look, the name to ask for goes in look-name alone")
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -443,15 +436,11 @@ func validateMTURange(key string, mtu int) error {
 }
 
 // lookFor is the look a transport takes: "quic" where a session opens over UDP,
-// "tls" where it opens over TCP or under TCP headers. A transport that begins
-// over UDP and may change is named for UDP, and takes the TLS look when it
-// changes.
+// "tls" where it opens under TCP headers. A transport that begins over UDP and may
+// change is named for UDP, and takes the TLS look when it changes.
 func lookFor(tp string) string {
-	switch tp {
-	case yamabikoTransportUDP, yamabikoTransportAutoTCP, yamabikoTransportFakeTCPAuto:
-		return "quic"
-	case yamabikoTransportTCP, yamabikoTransportFakeTCP:
+	if tp == yamabikoTransportFakeTCP {
 		return "tls"
 	}
-	return ""
+	return "quic"
 }

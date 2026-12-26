@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"golang.org/x/sys/unix"
 )
 
 type linuxMatcher struct {
@@ -25,6 +27,17 @@ type linuxMatcher struct {
 // Supported reports whether this system has a way to tell which process a
 // connection belongs to.
 func Supported() bool { return true }
+
+// SeesOthers reports whether this process may read what the processes of other
+// users have open. One that may not finds their connections and no owner to them.
+func SeesOthers() bool {
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &data[0]); err != nil {
+		return true // not known: nothing to warn of
+	}
+	has := func(c uint) bool { return data[0].Effective&(1<<c) != 0 }
+	return has(unix.CAP_SYS_PTRACE) && (has(unix.CAP_DAC_READ_SEARCH) || has(unix.CAP_DAC_OVERRIDE))
+}
 
 // New returns a Linux matcher backed by /proc socket and process tables.
 func New() Matcher { return &linuxMatcher{byKey: make(map[uint32][]int)} }

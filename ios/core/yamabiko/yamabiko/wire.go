@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"runtime"
 	"syscall"
-	"time"
 
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/netstack"
@@ -58,6 +57,9 @@ func waitForNetwork(ctx context.Context, tunName string) error {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changes := netcfg.Changes(ctx)
 	for said := false; netcfg.InterfaceOutside(tunName, "192.0.2.1") == 0 && netcfg.InterfaceOutside(tunName, "2001:db8::1") == 0; said = true {
 		if !said {
 			log.Print("yamabiko: this machine has no way out yet; waiting for the network")
@@ -65,7 +67,7 @@ func waitForNetwork(ctx context.Context, tunName string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-changes:
 		}
 	}
 	return nil

@@ -599,8 +599,8 @@ func TestAListAtAnAddressIsReadFromItsCopy(t *testing.T) {
 	if got, _ := with.Match("x.ads.example"); got != Block {
 		t.Fatalf("with its copy the list names %v", got)
 	}
-	if l := with.Lists()[0]; l.Missing || len(l.Names) != 1 || len(l.Nets) != 1 || l.Verdict != Block {
-		t.Fatalf("lists = %+v", l)
+	if l := with.Lists()[0]; l.Missing || with.Len() != 3 || l.Rule.Verdict != Block {
+		t.Fatalf("lists = %+v, of %d rules", l, with.Len())
 	}
 	// Its networks are part of what the rules are: another, and they are others.
 	if err := os.WriteFile(lists[0].Path, []byte("ads.example\nIP-CIDR,10.0.0.0/9\n"), 0o644); err != nil {

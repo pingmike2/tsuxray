@@ -13,12 +13,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/AFK-in-RL/tsubasa/ferry"
+	"github.com/AFK-in-RL/tsubasa/news"
 )
 
 const (
 	failedFor = time.Minute // a connection that came to nothing is in the book this long after
 	failedMax = 256
-	lookedFor = 5 * time.Second // and somebody is looking this long after a look
+	lookedFor = 5 * time.Second // and somebody is looking this long after a look, or while he waits for News
 )
 
 // Book is the connections open now, and those of the last minute that came to
@@ -27,6 +30,8 @@ type Book struct {
 	// Opened is called for each new connection while somebody looks at the
 	// book, on a goroutine of its own. Set before the book is used.
 	Opened func(*Flow)
+	// News is told when a connection opens, ends or carries something.
+	News news.News
 
 	mu     sync.Mutex
 	open   map[*Flow]bool
@@ -68,7 +73,9 @@ func (b *Book) Open(udp bool, src, dst netip.AddrPort, host string) *Flow {
 	}
 	b.open[f] = true
 	b.mu.Unlock()
-	if b.Opened != nil && time.Since(time.Unix(0, b.looked.Load())) < lookedFor {
+	watched := b.News.Watched()
+	b.News.Tell()
+	if b.Opened != nil && (watched || time.Since(time.Unix(0, b.looked.Load())) < lookedFor) {
 		go b.Opened(f)
 	}
 	return f
@@ -104,7 +111,7 @@ func (b *Book) Cut(which func(*Flow) bool) int {
 	}
 	b.mu.Unlock()
 	for _, c := range cut {
-		_ = c.Close()
+		ferry.Cut(c)
 	}
 	return len(cut)
 }
@@ -143,7 +150,11 @@ func (f *Flow) Amounts() (up, down uint64, last time.Time) {
 }
 
 // Problem is why the connection came to nothing; "" while it is open.
-func (f *Flow) Problem() string { return f.problem }
+func (f *Flow) Problem() string {
+	f.book.mu.Lock()
+	defer f.book.mu.Unlock()
+	return f.problem
+}
 
 // End takes the connection out of the book. One that ends for why with nothing
 // ever come from the far end stays a while, with that for its problem.
@@ -158,6 +169,7 @@ func (f *Flow) End(why error) {
 		return
 	}
 	delete(b.open, f)
+	b.News.Tell()
 	if why == nil || f.down.Load() > 0 {
 		return
 	}
@@ -192,6 +204,16 @@ func (c *conn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// WaitRead is ferry.Waiter, where the connection is one or can be waited for.
+func (c *conn) WaitRead() bool { return ferry.Wait(c.Conn) }
+
+// Cut is ferry.Cut's. The connection is over first: a Read that waits there fails of it, and
+// that is no problem of the far end's.
+func (c *conn) Cut() {
+	c.over()
+	ferry.Cut(c.Conn)
+}
+
 func (c *conn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	c.count(&c.f.up, n)
@@ -202,6 +224,7 @@ func (c *conn) count(to *atomic.Uint64, n int) {
 	if n > 0 {
 		to.Add(uint64(n))
 		c.f.last.Store(time.Now().UnixNano())
+		c.f.book.News.Tell()
 	}
 }
 
@@ -214,10 +237,14 @@ func (c *conn) CloseWrite() error {
 }
 
 func (c *conn) Close() error {
+	c.over()
+	return c.Conn.Close()
+}
+
+func (c *conn) over() {
 	var why error
 	if e := c.why.Load(); e != nil {
 		why = *e
 	}
 	c.f.End(why)
-	return c.Conn.Close()
 }

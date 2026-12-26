@@ -3,10 +3,24 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.0` → `TsuXray.ipa`。
+下载：Releases 里的 `ios-v0.4.1` → `TsuXray.ipa`。
 
-当前版本 **0.4.0 / build 18**，隧道核心跟上上游 **tsubasa 310.34**，Xray 跟到 **26.12.22**
+当前版本 **0.4.1 / build 19**，隧道核心跟上上游 **tsubasa / yamabiko 312.25**，Xray 跟到 **26.12.22**
 （`github.com/xtls/libxray` `v1.261222.0`）。
+
+## 0.4.1 跟上游 312.25
+
+- vendored 的 yamabiko 整体换到 v312.25，`github.com/AFK-in-RL/tsubasa` 升 `v1.312.25`。
+  官方数据：1Gbit/s+150ms+5% 丢包下 260→526 Mbit/s，每 GB 服务端 CPU 20.3→14.4s，
+  丢包线最慢的 100 个包 86/219/380ms→62ms，Windows 面板内存 30MB→1~3MB。
+- 行为变化：
+  - 伪装（`obfs` / `look`）变成客户端单方决定，服务端不用再写 `-obfs` / `-look`；
+    同一服务端可服务多种伪装。App 生成配置的办法不用改。
+  - `transport = "tcp"` / `"auto"` 删了，两者都按 `udp` 读；UDP 走不通要写 `faketcp-auto`。
+  - `fec.min` 默认 0（写 1 会白送字节）；我们本来就没写这个键。
+  - 节点探测 `relay.Probe` 不再收 transport / tls 配置，`tsubasa/streamconn` 包已删除，
+    core.go 的探测那一段跟着简化。
+- 和旧服务端兼容：官方说 312 的客户端照样能连 310 的服务端。
 
 ## 0.4.0 加的优化
 

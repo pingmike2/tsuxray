@@ -45,22 +45,24 @@ var tunnel struct {
 type flowDevice struct {
 	in   chan []byte
 	flow PacketFlow
-	wait *time.Timer
+	wake chan struct{} // WakeRead: a read that waits returns now
 }
 
 func (d *flowDevice) ReadPacket() ([]byte, error) {
 	select {
 	case p := <-d.in:
 		return p, nil
-	default:
-	}
-	d.wait.Reset(time.Second)
-	select {
-	case p := <-d.in:
-		d.wait.Stop()
-		return p, nil
-	case <-d.wait.C:
+	case <-d.wake:
 		return nil, relay.ErrNoPacket
+	}
+}
+
+// WakeRead ends the wait of a ReadPacket under way, or of the next
+// (relay.ReadWaker).
+func (d *flowDevice) WakeRead() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -69,8 +71,10 @@ func (d *flowDevice) Close() error                 { return nil }
 
 // StartTunnel runs the tunnel a configuration describes (yamabiko's own TOML
 // for the adapter mode: tun-addr and no socks-listen) over flow, and returns
-// once the tunnel is up, with what the system's adapter is to be given, as
-// JSON: {"address", "prefix", "mtu", "dns": [...], "outside": [...], "ipv6"},
+// once the tunnel is up: with its exit reached, or without it after some
+// seconds (yamabiko.RunTunnel). What the system's adapter is to be given it
+// returns as JSON:
+// {"address", "prefix", "mtu", "dns": [...], "outside": [...], "ipv6"},
 // and "address6" and "prefix6" where the config has IPv6 carried.
 // outside lists the IPv4 networks to keep outside the adapter. stateDir is a
 // directory of the application's own where what the names desk's probes found
@@ -95,9 +99,7 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 	tunnel.cancel, tunnel.done, tunnel.in, tunnel.run, tunnel.lastErr = cancel, done, in, nil, ""
 	tunnel.Unlock()
 
-	wait := time.NewTimer(time.Hour)
-	wait.Stop()
-	dev := &flowDevice{in: in, flow: flow, wait: wait}
+	dev := &flowDevice{in: in, flow: flow, wake: make(chan struct{}, 1)}
 	type up struct {
 		settings yamabiko.TunnelSettings
 		run      *yamabiko.Tunnel

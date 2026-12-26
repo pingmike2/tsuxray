@@ -173,6 +173,22 @@ func TestControlSwitchRequiresPOST(t *testing.T) {
 	}
 }
 
+// An upload's streams go by several paths, of which the packets' is one: the panel shows
+// each that something went on lately as in use.
+func TestAPathThatStreamsGoByIsShownInUse(t *testing.T) {
+	const never = -1
+	for i, e := range pathsJSON([]link.PathStat{
+		{Active: true, DataOut: never, DataIn: never},
+		{DataOut: time.Second, DataIn: never},
+		{DataOut: 5 * time.Second, DataIn: never},
+		{DataOut: never, DataIn: never},
+	}) {
+		if want := i < 2; e["active"] != want {
+			t.Errorf("path %d is shown active: %v, want %v", i, e["active"], want)
+		}
+	}
+}
+
 func TestReadLimitedRejectsOversize(t *testing.T) {
 	if _, err := readLimited(strings.NewReader("12345"), 4); err == nil {
 		t.Fatal("expected oversize error")
@@ -186,10 +202,11 @@ func TestReadLimitedRejectsOversize(t *testing.T) {
 	}
 }
 
-func TestControlNodesLeavesFakeTCPUnprobed(t *testing.T) {
+// A node under TCP headers with a look is not asked: over UDP it would be asked under another.
+func TestControlNodesLeavesFakeTCPUnderALookUnprobed(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := dir + string(os.PathSeparator) + "yamabiko.toml"
-	if err := os.WriteFile(cfgPath, []byte(`nodes = ["tsubasa://pw@127.0.0.1:9?transport=faketcp-auto#Fake"]`), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(`nodes = ["tsubasa://pw@127.0.0.1:9?transport=faketcp&look=tls&sni=www.example.com#Fake"]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	addr := freeTCPAddr(t)
@@ -211,14 +228,15 @@ func TestControlNodesLeavesFakeTCPUnprobed(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
 		t.Fatal(err)
 	}
-	if len(nodes) != 1 || nodes[0].Name != "Fake" || nodes[0].Transport != "faketcp-auto" {
+	if len(nodes) != 1 || nodes[0].Name != "Fake" || nodes[0].Transport != "faketcp" {
 		t.Fatalf("nodes = %+v", nodes)
 	}
 	if nodes[0].OK || nodes[0].RTTms != 0 {
-		t.Fatalf("fake-TCP node should not be mis-probed as UDP: %+v", nodes[0])
+		t.Fatalf("the node was asked: %+v", nodes[0])
 	}
 }
 
+// (Of the two the second goes under TCP headers, and is asked over UDP.)
 func TestControlNodesUsesGlobalPassword(t *testing.T) {
 	t.Setenv("TSUBASA_PASSWORD", "")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -240,7 +258,7 @@ func TestControlNodesUsesGlobalPassword(t *testing.T) {
 
 	cfgPath := t.TempDir() + string(os.PathSeparator) + "yamabiko.toml"
 	contents := "password = \"global-probe-password\"\n" +
-		"nodes = [\"tsubasa://" + wire.LocalAddr().String() + "#Global\"]\n"
+		"nodes = [\"tsubasa://" + wire.LocalAddr().String() + "#Global\", \"tsubasa://" + wire.LocalAddr().String() + "?transport=faketcp#Under\"]\n"
 	if err := os.WriteFile(cfgPath, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +277,7 @@ func TestControlNodesUsesGlobalPassword(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
 		t.Fatal(err)
 	}
-	if len(nodes) != 1 || !nodes[0].OK {
+	if len(nodes) != 2 || !nodes[0].OK || !nodes[1].OK {
 		t.Fatalf("global-password probe = %+v", nodes)
 	}
 }

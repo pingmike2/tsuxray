@@ -151,13 +151,14 @@ func (k *listKeeper) look(ctx context.Context) (every time.Duration, failed bool
 	if every = d.Dur("route.refresh", listsEvery); every < 0 {
 		every = listsEvery
 	}
-	rules, err := nameRules(d, k.cfgPath)
+	_, lines := splitRules(d.Strs("route.rules"))
+	lists, err := names.ListsIn(lines, listsDir(k.cfgPath))
 	if err != nil {
 		return every, false
 	}
 	changed := false
 	inUse := map[string]bool{}
-	for _, l := range rules.Lists() {
+	for _, l := range lists {
 		if !l.Remote {
 			continue
 		}
@@ -195,7 +196,7 @@ func (k *listKeeper) look(ctx context.Context) (every time.Duration, failed bool
 	if d, err = k.config(); err != nil {
 		return every, failed
 	}
-	if rules, err = nameRules(d, k.cfgPath); err == nil && k.desk.SetRules(rules) {
+	if rules, err := nameRules(d, k.cfgPath); err == nil && k.desk.SetRules(rules) {
 		log.Printf("yamabiko: names: %d rules, with the lists as fetched", rules.Len())
 		routeLists(k.desk)
 	}

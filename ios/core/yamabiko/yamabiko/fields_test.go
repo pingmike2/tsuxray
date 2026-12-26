@@ -23,9 +23,7 @@ func TestComposeTOMLPreservesNewTransportFields(t *testing.T) {
 password = "pw"
 exits = ["tokyo=127.0.0.1:15300"]
 tun-addr = "10.9.0.2/24"
-transport = "tcp"
-tcp-sni = "www.example.com"
-tcp-insecure = true
+transport = "faketcp-auto"
 socks-listen = "127.0.0.1:1080"
 reorder = false
 reorder-hold = "25ms"
@@ -39,9 +37,7 @@ rules = ["cidr,8.8.8.0/24,direct"]
 `)
 	out := composeTOML(fieldsFromDoc(doc), doc.Str("password", ""))
 	for _, want := range []string{
-		`transport = "tcp"`,
-		`tcp-sni = "www.example.com"`,
-		`tcp-insecure = true`,
+		`transport = "faketcp-auto"`,
 		`socks-listen = "127.0.0.1:1080"`,
 		`reorder   = false`,
 		`reorder-hold = "25ms"`,
@@ -331,7 +327,7 @@ autotune = "1m"
 verbose = true
 metrics = "127.0.0.1:9302"
 control = "127.0.0.1:9301"
-transport = "tcp"
+transport = "faketcp"
 tcp-sni = "example.com"
 tcp-insecure = true
 mode = "proxy"
@@ -377,6 +373,7 @@ serve-stale = "2h"
 [streams]
 tcp = false
 udp = true
+http3 = true
 [socks]
 allow = ["100.64.0.0/10"]
 no-key = ["192.168.1.50"]
@@ -417,7 +414,7 @@ look-name = "www.example.org"
 			t.Fatal(err)
 		}
 		for _, k := range doc.Keys() {
-			if k == "cc.compete" {
+			if k == "cc.compete" || strings.HasPrefix(k, "tcp-") {
 				continue // read from the files that have it and not used: no longer written
 			}
 			if !again.Has(k) {
@@ -439,7 +436,7 @@ look-name = "www.example.org"
 func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 	cfgPath := t.TempDir() + string(os.PathSeparator) + "yamabiko.toml"
 	// The first link is written in an order of its own, which a link written
-	// from fields would not have.
+	// from fields would not have; and asks for the TCP channel that is gone.
 	kept := "tsubasa://p%40w@198.51.100.1:443?sni=www.example.org&transport=tcp&obfs=tls#n1"
 	original := "password = \"secret\"\ntun-addr = \"10.9.0.2/24\"\nactive = \"n1\"\n" +
 		"nodes = [\"" + kept + "\", \"tsubasa://b@198.51.100.2:15300#n2\"]\n\n" +
@@ -495,7 +492,7 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 		t.Fatalf("node_specs = %v", f["node_specs"])
 	}
 	first := specs[0].(map[string]any)
-	for k, want := range map[string]any{"name": "n1", "server": "198.51.100.1:443", "password": "p@w", "transport": "tcp", "obfs": true, "obfs_prefix": "tls", "sni": "www.example.org", "look": ""} {
+	for k, want := range map[string]any{"name": "n1", "server": "198.51.100.1:443", "password": "p@w", "transport": "udp", "obfs": true, "obfs_prefix": "tls", "sni": "", "look": ""} {
 		if first[k] != want {
 			t.Errorf("first node's %s = %v, want %v", k, first[k], want)
 		}
@@ -528,7 +525,7 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 	f = get()
 	specs = f["node_specs"].([]any)
 	second := specs[1].(map[string]any)
-	second["name"], second["transport"] = "osaka", "tcp"
+	second["name"], second["transport"] = "osaka", "faketcp"
 	f["node_specs"] = append(specs, map[string]any{"name": "new", "server": "198.51.100.3:443", "password": "c d", "transport": "udp", "obfs": true, "obfs_prefix": "tls"})
 	f["nodes"] = []string{"tsubasa://e@198.51.100.4:443#pasted", kept}
 	f["password"] = "another"
@@ -541,7 +538,7 @@ func TestFieldsNodesAsFieldsAndThePassword(t *testing.T) {
 		t.Fatalf("nodes = %q", nodes)
 	}
 	for i, want := range []subscribe.Node{
-		{Name: "osaka", Server: "198.51.100.2:15300", Password: "b", Transport: "tcp"},
+		{Name: "osaka", Server: "198.51.100.2:15300", Password: "b", Transport: "faketcp"},
 		{Name: "new", Server: "198.51.100.3:443", Password: "c d", Transport: "udp", Obfs: true, ObfsPrefix: "tls"},
 	} {
 		got, err := subscribe.ParseURI(nodes[1+i])

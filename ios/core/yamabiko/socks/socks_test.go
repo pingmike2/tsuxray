@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -41,6 +42,81 @@ func startServer(t *testing.T) (addr string, fd *fakeDialer, cancel func()) {
 	ctx, c := context.WithCancel(context.Background())
 	go func() { _ = NewServer(ln, fd).Run(ctx) }()
 	return ln.Addr().String(), fd, func() { c(); ln.Close() }
+}
+
+// breaker gives a connection that breaks off behind its answer.
+type breaker struct {
+	net.Conn
+	left int
+	cut  chan struct{}
+}
+
+func (b *breaker) DialContext(context.Context, string, string) (net.Conn, error) { return b, nil }
+
+func (b *breaker) Read(p []byte) (int, error) {
+	if b.left == 0 {
+		return 0, errors.New("reset")
+	}
+	n := min(len(p), b.left)
+	b.left -= n
+	return n, nil
+}
+
+func (b *breaker) Write(p []byte) (int, error) { return len(p), nil }
+func (b *breaker) Cut() {
+	select {
+	case b.cut <- struct{}{}:
+	default:
+	}
+}
+
+func through(t *testing.T, d Dialer) net.Conn {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() { cancel(); ln.Close() })
+	go func() { _ = NewServer(ln, d).Run(ctx) }()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, _ = c.Write([]byte("CONNECT far.test:80 HTTP/1.1\r\nHost: far.test:80\r\n\r\n"))
+	return c
+}
+
+// What a site gave before it broke off all comes to a client that is slow to read it.
+func TestAnAnswerIsReadThoughItBrokeOffBehindIt(t *testing.T) {
+	const size = 3 << 20
+	c := through(t, &breaker{Conn: &net.TCPConn{}, left: size})
+	got := 0
+	for b := make([]byte, 64<<10); ; time.Sleep(time.Millisecond) {
+		n, err := c.Read(b)
+		if got += n; err != nil {
+			break
+		}
+	}
+	if got < size {
+		t.Errorf("%d bytes came of an answer of %d", got, size)
+	}
+}
+
+// What a client breaks off is not to look to the site as if it were all.
+func TestWhatAClientBreaksOffIsCut(t *testing.T) {
+	far := &breaker{Conn: &net.TCPConn{}, left: 1 << 40, cut: make(chan struct{}, 1)}
+	c := through(t, far)
+	_, _ = io.ReadFull(c, make([]byte, 1000))
+	_ = c.(*net.TCPConn).SetLinger(0)
+	_ = c.Close()
+	select {
+	case <-far.cut:
+	case <-time.After(10 * time.Second):
+		t.Error("the site is told nothing")
+	}
 }
 
 // checkSplice verifies bytes flow both ways between the proxied client conn and

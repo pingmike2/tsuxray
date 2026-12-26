@@ -43,6 +43,9 @@ type winMatcher struct {
 // connection belongs to.
 func Supported() bool { return true }
 
+// SeesOthers is for Linux to say: yamabiko is an administrator's here.
+func SeesOthers() bool { return true }
+
 // New returns a Windows matcher backed by the OS TCP/UDP connection tables.
 func New() Matcher {
 	return &winMatcher{byKey: map[uint32][]int{}, exeCache: map[uint32]Process{}}

@@ -16,6 +16,9 @@ type stubMatcher struct{}
 // by application says so instead of running with a matcher that finds nothing.
 func Supported() bool { return false }
 
+// SeesOthers is for Linux to say.
+func SeesOthers() bool { return true }
+
 // New returns a no-op matcher until this platform's backend is implemented.
 func New() Matcher { return stubMatcher{} }
 

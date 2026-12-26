@@ -14,7 +14,6 @@ package tsuxray
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +26,6 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
-	"github.com/AFK-in-RL/tsubasa/streamconn"
 
 	yam "github.com/pingmike2/tsuxray/ios/core/yamabiko/mobile"
 	ycore "github.com/pingmike2/tsuxray/ios/core/yamabiko/yamabiko"
@@ -385,14 +383,10 @@ func TsubasaProbe(nodesJSON string) string {
 			}
 			// via（中转链）核心自己的 /nodes 探测也不测：relay.Config 没有它的位置，
 			// 真正连接时它走的是另一条路（nodeBuild.Via）。这种节点测速会显示超时。
-			var tlsConf *tls.Config
-			// TCP+SNI 且没开 look 才包 TLS（开了 look，握手本身就是 look 的）
-			if transport == "tcp" && n.SNI != "" && n.Look == "" {
-				tlsConf = streamconn.ClientTLSConfig(n.SNI, true)
-			}
+			// 312.25 起没有 tcp 传输（读成 udp），Probe 也不再收 transport / tls 配置。
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			if rtt, err := relay.Probe(ctx, n.Server, cfg, transport, tlsConf); err == nil {
+			if rtt, err := relay.Probe(ctx, n.Server, cfg); err == nil {
 				out[i].OK = true
 				out[i].RTTms = rtt.Milliseconds()
 			}

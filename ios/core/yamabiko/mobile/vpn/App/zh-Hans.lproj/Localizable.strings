@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+"Tunnel" = "隧道";
+"On" = "已开启";
+"Off" = "已关闭";
+"Reaching the exit …" = "正在连接出口 …";
+"Coming back …" = "正在恢复 …";
+"Stopping …" = "正在停止 …";
+"Exit" = "出口";
+"In use" = "使用中";
+"Sent" = "已发送";
+"Received" = "已接收";
+"Lanes" = "分线";
+"Closed: its node has not answered" = "停运：节点没有应答";
+"Configuration" = "配置";
+"Edit the configuration" = "编辑配置";
+"Paste a configuration" = "粘贴配置";
+"yamabiko's own configuration, for the adapter mode: tun-addr and no socks-listen. A change takes effect the next time the tunnel is turned on." = "yamabiko 的配置，须为网卡模式：包含 tun-addr，不含 socks-listen。修改在下次开启隧道时生效。";
+"The tunnel does not answer the application: nothing of it can be shown here." = "隧道没有响应，无法显示其状态。";
+"The system ended the tunnel: most likely it took more memory than it may." = "隧道已被系统终止，可能是内存占用超过了系统限制。";
+"Log" = "日志";
+"Copy the log" = "复制日志";
+"Done" = "完成";

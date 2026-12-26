@@ -55,8 +55,6 @@ type cfgFields struct {
 	MaxRate     string         `json:"max_rate"`    // the uplink's speed, as 30M: what the streams yamabiko sends keep under
 	ConnWindow  string         `json:"conn_window"` // as 32M: how far downloads run ahead of what is read, all together
 	Transport   string         `json:"transport"`
-	TCPSNI      string         `json:"tcp_sni"`
-	TCPInsecure bool           `json:"tcp_insecure"`
 	Mode        string         `json:"mode"` // adapter or proxy; empty: a proxy where socks_listen is set
 	SocksListen string         `json:"socks_listen"`
 	Window      string         `json:"window"`
@@ -122,6 +120,7 @@ type cfgFields struct {
 	// stays absent, as for the names desk.
 	StreamsTCP *bool             `json:"streams_tcp,omitempty"`
 	StreamsUDP *bool             `json:"streams_udp,omitempty"`
+	StreamsH3  *bool             `json:"streams_http3,omitempty"`
 	SocksAllow []string          `json:"socks_allow,omitempty"`
 	SocksNoKey []string          `json:"socks_no_key,omitempty"`
 	SocksKeys  map[string]string `json:"socks_keys,omitempty"`
@@ -177,9 +176,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		MTU:            d.Int("mtu", 1452),
 		MaxRate:        d.Str("max-rate", ""),
 		ConnWindow:     d.Str("conn-window", ""),
-		Transport:      d.Str("transport", "udp"),
-		TCPSNI:         d.Str("tcp-sni", ""),
-		TCPInsecure:    d.Bool("tcp-insecure", false),
+		Transport:      configTransport(d),
 		Mode:           d.Str("mode", ""),
 		SocksListen:    d.Str("socks-listen", ""),
 		Window:         d.Str("window", "auto"),
@@ -228,6 +225,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		NamesStale:     d.Str("names.serve-stale", ""),
 		StreamsTCP:     boolField(d, "streams.tcp"),
 		StreamsUDP:     boolField(d, "streams.udp"),
+		StreamsH3:      boolField(d, "streams.http3"),
 		SocksAllow:     strsField(d, "socks.allow"),
 		SocksNoKey:     strsField(d, "socks.no-key"),
 		GatewayEnabled: boolField(d, "gateway.enabled"),
@@ -371,12 +369,6 @@ func composeTOML(f cfgFields, password string) string {
 		tp = "udp"
 	}
 	fmt.Fprintf(&b, "transport = %s\n", q(tp))
-	if f.TCPSNI != "" {
-		fmt.Fprintf(&b, "tcp-sni = %s\n", q(f.TCPSNI))
-	}
-	if f.TCPInsecure {
-		fmt.Fprintf(&b, "tcp-insecure = true\n")
-	}
 	if look := strings.ToLower(strings.TrimSpace(f.Look)); look != "" && look != "none" {
 		fmt.Fprintf(&b, "look = %s\n", q(look))
 	}
@@ -483,13 +475,16 @@ func composeTOML(f cfgFields, password string) string {
 			fmt.Fprintf(&b, "serve-stale = %s\n", q(v))
 		}
 	}
-	if f.StreamsTCP != nil || f.StreamsUDP != nil {
+	if f.StreamsTCP != nil || f.StreamsUDP != nil || f.StreamsH3 != nil {
 		b.WriteString("\n[streams]\n")
 		if f.StreamsTCP != nil {
 			fmt.Fprintf(&b, "tcp = %v\n", *f.StreamsTCP)
 		}
 		if f.StreamsUDP != nil {
 			fmt.Fprintf(&b, "udp = %v\n", *f.StreamsUDP)
+		}
+		if f.StreamsH3 != nil {
+			fmt.Fprintf(&b, "http3 = %v\n", *f.StreamsH3)
 		}
 	}
 	if f.SocksAllow != nil || f.SocksNoKey != nil {

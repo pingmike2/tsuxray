@@ -54,6 +54,7 @@ type Upstream struct {
 	TLS    *tls.Config // tests: the roots an https server is checked against
 
 	keepFor, reopenGap, pingAfter time.Duration // tests; 0: the constants
+	opened                        func()        // tests: an opening has ended
 
 	ports   sync.Map // local port -> struct{}: the UDP sockets open just now
 	clients sync.Map // URL -> *httpsServer
@@ -325,6 +326,9 @@ func (r *Upstream) askHTTPS(ctx context.Context, server Server, msg []byte, id u
 // the start of a time the server is to be kept ready for.
 func (r *Upstream) open(h *httpsServer, url string, use bool) {
 	go func() {
+		if r.opened != nil {
+			defer r.opened()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if body, _, err := h.post(ctx, url, rootQuestion); err == nil && body != nil && use {

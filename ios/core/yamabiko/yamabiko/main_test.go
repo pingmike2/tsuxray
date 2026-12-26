@@ -49,8 +49,8 @@ func TestParseYamabikoTransport(t *testing.T) {
 	}{
 		{"", "udp", true},
 		{" UDP ", "udp", true},
-		{"tcp", "tcp", true},
-		{"auto", "auto", true},
+		{"tcp", "udp", true}, // the TCP channel that is gone
+		{"auto", "udp", true},
 		{"faketcp", "faketcp", true},
 		{"faketcp-auto", "faketcp-auto", true},
 		{"bogus", "", false},
@@ -72,8 +72,6 @@ func TestRelayTransportForYamabiko(t *testing.T) {
 		relay    string
 	}{
 		{"udp", "udp"},
-		{"tcp", "udp"},
-		{"auto", "udp"},
 		{"faketcp", "faketcp"},
 		{"faketcp-auto", "auto"},
 	} {

@@ -28,6 +28,7 @@ type dnsSteer struct {
 	orig     map[dnsKey]dnsVal
 	nextID   uint16
 	now      func() time.Time
+	swept    time.Time
 }
 
 type dnsKey struct {
@@ -71,6 +72,7 @@ func (s *dnsSteer) Query(pkt []byte) bool {
 	}
 
 	s.mu.Lock()
+	s.sweepLocked()
 	_, keyExists := s.orig[key]
 	willInsert := proto == 17 || !keyExists
 	if willInsert && len(s.orig) >= maxDNSMappings {
@@ -160,20 +162,21 @@ func (s *dnsSteer) Reply(pkt []byte) bool {
 	return true
 }
 
-// Cleanup drops DNS mappings idle longer than maxIdle (queries are short-lived;
-// a small window suffices). Returns how many were removed.
-func (s *dnsSteer) Cleanup(maxIdle time.Duration) int {
-	cutoff := s.now().Add(-maxIdle)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
+// dnsIdle is how long a mapping is kept with nothing asked or answered by it.
+const dnsIdle = 5 * time.Minute
+
+// sweepLocked drops the mappings past that, looked for as often.
+func (s *dnsSteer) sweepLocked() {
+	now := s.now()
+	if now.Sub(s.swept) < dnsIdle {
+		return
+	}
+	s.swept = now
 	for k, v := range s.orig {
-		if v.lastSeen.Before(cutoff) {
+		if now.Sub(v.lastSeen) > dnsIdle {
 			delete(s.orig, k)
-			n++
 		}
 	}
-	return n
 }
 
 // ipv4Header validates an IPv4 TCP/UDP packet and returns its header length and

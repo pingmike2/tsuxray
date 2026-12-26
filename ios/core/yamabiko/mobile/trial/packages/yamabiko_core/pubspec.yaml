@@ -1,0 +1,21 @@
+name: yamabiko_core
+description: yamabiko's proxy mode, as the Go framework built from package mobile, behind a method channel.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.1
+  flutter: '>=3.3.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: YamabikoCorePlugin
