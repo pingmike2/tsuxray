@@ -24,9 +24,16 @@ PATHS=$PATHS
 EOF
 }
 listen_addr(){ if [ -n "${PORT_END:-}" ]; then echo ":$PORT-$PORT_END"; else echo ":$PORT"; fi; }
-flags(){ local f="-mode server -listen $(listen_addr) -tun-addr 10.9.0.1/24 -gateway -fec -streams -multi -transport auto"
-  [ -n "${LOOK:-}" ] && f="$f -look $LOOK"
-  [ -n "${LOOK_NAME:-}" ] && f="$f -look-name $LOOK_NAME"
+flags(){ local f="-mode server -listen $(listen_addr) -tun-addr 10.9.0.1/24,fd09::1/64 -gateway -fec -streams -multi -transport auto"
+  if [ -n "${LOOK:-}" ]; then
+    f="$f -look $LOOK"
+    # 服务端是 -look-site host:port（探活转发到真站）；-look-name 是客户端参数
+    [ -n "${LOOK_NAME:-}" ] && f="$f -look-site $LOOK_NAME:443"
+  else
+    f="$f -obfs -obfs-prefix tls"
+  fi
+  # warp 网卡 MTU 1400 时降 tun-mtu 防大包 DF 丢弃
+  ip link show warp >/dev/null 2>&1 && f="$f -tun-mtu 1280"
   echo "$f"; }
 download(){
   local a tar sums url tmp
@@ -88,6 +95,7 @@ show_link(){
   link=""
   if [ -z "$link" ]; then
     link="tsubasa://$PASSWORD@$ip:$PORT?x-transport=auto"
+    [ -z "$LOOK" ] && link="$link&obfs=tls"
     [ -n "$LOOK" ] && link="$link&look=$LOOK"
     [ -n "$LOOK_NAME" ] && link="$link&sni=$LOOK_NAME"
     link="$link&fec=1&cc=0&streams=1&hop=10m"
@@ -100,10 +108,9 @@ ask(){ local prompt=$1 def=$2 ans; read -r -p "$prompt [$def]: " ans; echo "${an
 do_install(){
   need_root; load_conf
   PORT=$(ask "监听端口" "$PORT")
-  PORT_END=$(ask "多端口结束端口(留空单端口, 如 $((PORT+63)))" "${PORT_END:-}")
+  PORT_END=$(ask "多端口结束端口(默认8个端口, 留空单端口)" "${PORT_END:-$((PORT+7))}")
   [ -z "$PASSWORD" ] && PASSWORD=$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 24)
   PASSWORD=$(ask "密码" "$PASSWORD")
-  PATHS=$(ask "客户端并发 paths(链接里)" "$PATHS")
   local lk; lk=$(ask "look quic 伪装? y/N" "n")
   if [ "$lk" = y ] || [ "$lk" = Y ]; then LOOK=quic; LOOK_NAME=$(ask "look-name (支持HTTP/3的域名)" "${LOOK_NAME:-www.google.com}"); else LOOK=""; LOOK_NAME=""; fi
   NAME=$(ask "节点名" "$NAME")
