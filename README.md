@@ -1,7 +1,17 @@
-# tsubasa-onekey
+# TsuXray
+
+支持 tsubasa 隧道与 Xray 核心的 iOS 客户端，并提供服务端一键安装脚本。
+
+## iOS 客户端
+
+  源码见 [`ios/`](ios/) 目录。
+
+## 服务端一键安装
+
+菜单形式参考 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 的服务端一键脚本（s.sh）。详细说明见 [`server/README.md`](server/README.md)。
 
 自己的一键安装项目：tsubasa 312.25 服务端（`tsubasa-tun -mode server`）安装/管理脚本。
-灵感来自社区一键脚本的菜单形式，代码自研；核心二进制下载官方
+核心二进制下载官方
 [AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa) release 并做 sha256 校验。
 
 ## 一键安装
