@@ -69,8 +69,8 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	if err != nil {
 		return err
 	}
-	if paths < 1 || paths > crypto.MaxPaths {
-		return fmt.Errorf("paths must be 1 to %d, got %d", crypto.MaxPaths, paths)
+	if paths < 1 || paths > 4 { // TsuXray local patch: paths cap 4
+		return fmt.Errorf("paths must be 1 to 4, got %d", paths)
 	}
 	if depth, err := docInt(d, "reorder-depth", 0); err != nil {
 		return err
@@ -220,6 +220,9 @@ func validateYamabikoDoc(d *conf.Doc) error {
 	}
 	lanes, err := validateLanes(d)
 	if err != nil {
+		return err
+	}
+	if _, _, err := laneRoutingOf(d, nil); err != nil { // route.default-lane names a real lane
 		return err
 	}
 	addrRules, nameRuleLines := splitRules(d.Strs("route.rules"))
