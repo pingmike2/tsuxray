@@ -82,7 +82,10 @@ jobs:
               go install "golang.org/x/mobile/cmd/gobind@${GOMOD_VERSION}"
               "$GOBIN/gomobile" init
               mkdir -p ../Frameworks
+              COREVER=$(awk '/AFK-in-RL\/tsubasa /{print $2}' go.mod | sed 's/^v1\.//')
+              echo "核心版本 ${COREVER}（写进 App 关于页）"
               "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 \
+                -ldflags "-X github.com/AFK-in-RL/tsubasa/version.Version=${COREVER}" \
                 -o ../Frameworks/TsuxrayCore.xcframework .
             ); then ok=1; break; fi
             echo "gomobile bind 第 ${attempt} 次失败，20 秒后重试"
