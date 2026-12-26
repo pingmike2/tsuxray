@@ -10,7 +10,7 @@
 
 菜单形式参考 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 的服务端一键脚本（s.sh）。详细说明见 [`server/README.md`](server/README.md)。
 
-自己的一键安装项目：tsubasa 312.25 服务端（`tsubasa-tun -mode server`）安装/管理脚本。
+一键安装项目：tsubasa  服务端（`tsubasa-tun -mode server`）安装/管理脚本。
 核心二进制下载官方
 [AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa) release 并做 sha256 校验。
 
