@@ -1,0 +1,19 @@
+name: Merge upstream
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ios-0.4.2
+          fetch-depth: 0
+      - run: |
+          git config user.name ryty1
+          git config user.email ryty1@users.noreply.github.com
+          git remote add upstream https://github.com/pingmike2/tsuxray.git
+          git fetch upstream main
+          git merge -X ours upstream/main -m "Merge upstream main, keep 0.4.2 build65"
+          git push origin HEAD:ios-0.4.2
