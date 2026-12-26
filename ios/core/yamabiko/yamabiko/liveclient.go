@@ -816,11 +816,38 @@ type laneView struct {
 	Closed      bool    `json:"closed"`             // its connections are refused
 	RTTMS       int64   `json:"rtt_ms,omitempty"`   // that exit's round trip, as its session measures it
 	Loss        float64 `json:"loss"`               // and the loss its session sees (0 without FEC)
-	Connections int     `json:"connections"`        // carried by that exit's client, this lane's and others'
+	Connections int     `json:"connections"`        // this lane's own, not its exit client's total (TsuXray local patch)
 	Refused     uint64  `json:"refused"`            // packets refused while it was closed
 	Problem     string  `json:"problem,omitempty"`  // why its exit's client is not up
 	Starting    bool    `json:"starting,omitempty"` // a client for the exit it is set to is being brought up
 	Lazy        bool    `json:"lazy,omitempty"`     // TsuXray local patch: idle, no client until a flow asks
+}
+
+// laneConnectionCounts is each lane's own open connections (TsuXray local
+// patch). Lanes set to the same exit share one client, so that client's
+// total (underWay) repeated on every lane read as each group carrying the
+// whole node's connections. Packet-carried connections are the lane their
+// destination routes by, as in Flows; stream connections carry their lane
+// in the book. DNS questions and closing flows are not counted, as in the
+// flows view.
+func (l *liveClient) laneConnectionCounts() map[string]int {
+	counts := map[string]int{}
+	if l.mux != nil {
+		l.mux.each(func(k muxFlow, e muxEntry) {
+			if e.closing || k.dst.Port() == 53 {
+				return
+			}
+			if lane := l.laneTo(k.dst.String()); lane != defaultLane {
+				counts[lane]++
+			}
+		})
+	}
+	if l.view != nil {
+		for lane, n := range l.view.book.OpenByLane() {
+			counts[lane] += n
+		}
+	}
+	return counts
 }
 
 // Lanes lists the lanes the config named, by name; none without [lanes].
@@ -854,13 +881,14 @@ func (l *liveClient) Lanes() []laneView {
 		rows = append(rows, row{v, r})
 	}
 	l.mu.Unlock()
+	counts := l.laneConnectionCounts() // TsuXray local patch
 	out := make([]laneView, 0, len(rows))
 	for _, x := range rows {
 		if x.r != nil { // outside the lock: these ask the client and the mux
 			st := x.r.t.Stats()
 			x.v.RTTMS, x.v.Loss = st.MinRTT.Milliseconds(), st.Loss
-			x.v.Connections = l.underWay(x.r)
 		}
+		x.v.Connections = counts[x.v.Name]
 		out = append(out, x.v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
