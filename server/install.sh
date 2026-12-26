@@ -121,9 +121,20 @@ do_uninstall(){ need_root; svc stop || true
   else rc-update del tsubasa-onekey default >/dev/null 2>&1; rm -f /etc/init.d/tsubasa-onekey; fi
   rm -f "$BIN"; echo "已卸载(二进制+服务)，配置保留在 $DIR，手动删: rm -rf $DIR"; }
 menu(){
-  echo "=== tsubasa-onekey (core $VERSION) ==="
-  echo "1) 安装/重装  2) 更新核心  3) 状态  4) 节点链接"
-  echo "5) 改密码    6) 改端口    7) 重启  8) 日志  9) 卸载  0) 退出"
+  echo "======================================"
+  echo "  tsubasa-onekey  (core $VERSION)"
+  echo "======================================"
+  echo "  1) 安装/重装"
+  echo "  2) 更新核心"
+  echo "  3) 状态"
+  echo "  4) 节点链接"
+  echo "  5) 改密码"
+  echo "  6) 改端口"
+  echo "  7) 重启"
+  echo "  8) 日志"
+  echo "  9) 卸载"
+  echo "  0) 退出"
+  echo "--------------------------------------"
   read -r -p "选择: " c
   case $c in 1) do_install;; 2) do_update;; 3) do_status;; 4) show_link;; 5) do_password;;
     6) do_port;; 7) need_root; svc restart;; 8) do_logs;; 9) do_uninstall;; 0) exit 0;; *) echo "无效";; esac
