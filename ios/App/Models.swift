@@ -184,7 +184,7 @@ struct NodeGroup: Codable, Identifiable, Hashable {
 /// 嵌入, 由全球直连的 GEOIP,CN + 核心 domestic=cn 等价承接(省扩展内存)。
 enum OnlineRuleGroups {
     struct Spec { let name: String; let slug: String; let behavior: String; let action: String }
-    static let base = "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/"
+    static let base = "https://raw.githubusercontent.com/pingmike2/tsuxray/main/rules/groups/"
     static let specs: [Spec] = [
         Spec(name: "全球拦截", slug: "global-reject", behavior: "classical", action: "REJECT"),
         Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),

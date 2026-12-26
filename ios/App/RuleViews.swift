@@ -91,7 +91,7 @@ struct RulesView: View {
         return formatter.string(from: date)
     }
 
-    /// 在线分组规则（ryty1/tsuxray rules/groups/）：全球拦截/直连/油管/
+    /// 在线分组规则（本仓库 rules/groups/）：全球拦截/直连/油管/
     /// 电报/TikTok 等分组表，策略组在「分组」页选节点。
     private func applyPreset() {
         state.settings.providers = OnlineRuleGroups.providers

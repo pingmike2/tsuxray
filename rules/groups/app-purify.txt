@@ -1,0 +1,17 @@
+# TsuXray 在线分流 - 应用净化 (REJECT)
+# 格式: classical
+DOMAIN-KEYWORD,adsdk
+DOMAIN-KEYWORD,admob
+DOMAIN-SUFFIX,admob.com
+DOMAIN-SUFFIX,appsflyer.com
+DOMAIN-SUFFIX,adjust.com
+DOMAIN-SUFFIX,branch.io
+DOMAIN-SUFFIX,umeng.com
+DOMAIN-SUFFIX,umtrack.com
+DOMAIN-SUFFIX,talkingdata.com
+DOMAIN-SUFFIX,bugly.qq.com
+DOMAIN-SUFFIX,sentry.io
+DOMAIN-SUFFIX,crashlytics.com
+DOMAIN-SUFFIX,app-measurement.com
+DOMAIN-SUFFIX,mobads.baidu.com
+DOMAIN-SUFFIX,adapi.qq.com

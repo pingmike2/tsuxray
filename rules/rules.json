@@ -1,0 +1,165 @@
+{
+  "version": 11,
+  "updated": "2026-12-26",
+  "groups": [
+    {
+      "name": "全球直连",
+      "slug": "global-direct",
+      "file": "groups/global-direct.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/global-direct.txt",
+      "behavior": "classical",
+      "action": "DIRECT",
+      "count": 147,
+      "selectable": false
+    },
+    {
+      "name": "全球拦截",
+      "slug": "global-reject",
+      "file": "groups/global-reject.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/global-reject.txt",
+      "behavior": "classical",
+      "action": "REJECT",
+      "count": 17,
+      "selectable": false
+    },
+    {
+      "name": "应用净化",
+      "slug": "app-purify",
+      "file": "groups/app-purify.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/app-purify.txt",
+      "behavior": "classical",
+      "action": "REJECT",
+      "count": 15,
+      "selectable": false
+    },
+    {
+      "name": "微软服务",
+      "slug": "microsoft",
+      "file": "groups/microsoft.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/microsoft.txt",
+      "behavior": "classical",
+      "action": "微软服务",
+      "count": 27,
+      "selectable": true
+    },
+    {
+      "name": "苹果服务",
+      "slug": "apple",
+      "file": "groups/apple.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/apple.txt",
+      "behavior": "classical",
+      "action": "苹果服务",
+      "count": 226,
+      "selectable": true
+    },
+    {
+      "name": "电报信息",
+      "slug": "telegram",
+      "file": "groups/telegram.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/telegram.txt",
+      "behavior": "classical",
+      "action": "电报信息",
+      "count": 28,
+      "selectable": true
+    },
+    {
+      "name": "OpenAI",
+      "slug": "openai",
+      "file": "groups/openai.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/openai.txt",
+      "behavior": "classical",
+      "action": "OpenAI",
+      "count": 8,
+      "selectable": true
+    },
+    {
+      "name": "Antigravity",
+      "slug": "antigravity",
+      "file": "groups/antigravity.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/antigravity.txt",
+      "behavior": "classical",
+      "action": "Antigravity",
+      "count": 7,
+      "selectable": true
+    },
+    {
+      "name": "油管视频",
+      "slug": "youtube",
+      "file": "groups/youtube.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/youtube.txt",
+      "behavior": "classical",
+      "action": "油管视频",
+      "count": 25,
+      "selectable": true
+    },
+    {
+      "name": "奈飞视频",
+      "slug": "netflix",
+      "file": "groups/netflix.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/netflix.txt",
+      "behavior": "classical",
+      "action": "奈飞视频",
+      "count": 17,
+      "selectable": true
+    },
+    {
+      "name": "TikTok",
+      "slug": "tiktok",
+      "file": "groups/tiktok.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/tiktok.txt",
+      "behavior": "classical",
+      "action": "TikTok",
+      "count": 57,
+      "selectable": true
+    },
+    {
+      "name": "国外媒体",
+      "slug": "foreign-media",
+      "file": "groups/foreign-media.txt",
+      "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/foreign-media.txt",
+      "behavior": "classical",
+      "action": "国外媒体",
+      "count": 43,
+      "selectable": true
+    }
+  ],
+  "order": [
+    "全球拦截",
+    "应用净化",
+    "全球直连",
+    "微软服务",
+    "苹果服务",
+    "电报信息",
+    "OpenAI",
+    "Antigravity",
+    "油管视频",
+    "奈飞视频",
+    "TikTok",
+    "国外媒体"
+  ],
+  "sources": [
+    "https://github.com/blackmatrix7/ios_rule_script",
+    "https://github.com/Loyalsoldier/clash-rules",
+    "https://github.com/ACL4SSR/ACL4SSR",
+    "https://github.com/SynlenceLab/SynlenceRule"
+  ],
+  "legacy": {
+    "proxy": "proxy.txt",
+    "direct": "direct.txt",
+    "reject": "reject.txt"
+  },
+  "merged_legacy_online": {
+    "source": "Loyalsoldier/clash-rules release (原 IPA 默认预设四表 + GEOSITE 行)",
+    "apple.txt": "165 条 -> groups/apple.txt (苹果服务, 默认直连)",
+    "icloud.txt": "53 条 -> groups/apple.txt (去重后苹果服务共 225 条)",
+    "lancidr.txt": "28 条 -> groups/global-direct.txt (与原局域网 CIDR 去重, 新增 21 条)",
+    "cncidr.txt": "5404 条不逐条嵌入: groups/global-direct.txt 的 GEOIP,CN + tsubasa 核心 domestic=cn 内置约5500条CN网段为等价表; 逐条展开会重复占 50MB 扩展内存",
+    "GEOSITE,category-ads-all": "-> groups/global-reject.txt",
+    "GEOSITE,cn": "-> groups/global-direct.txt",
+    "GEOIP,cn": "已在 groups/global-direct.txt",
+    "MATCH,PROXY": "-> 无兜底组 (v10 去掉漏网之鱼): 未命中任何分组走首页选中的节点"
+  },
+  "ip_rules": "同名组补 IP-CIDR,no-resolve (Telegram/YouTube/Netflix/TikTok/Microsoft/Apple/国外媒体/Antigravity); GEOIP 仅 CN 直连, 其他 GEOIP 会误伤不加; OpenAI 走共享 CDN 无专属段不加",
+  "removed_groups": "v9 去掉 IP检测(ip-check 14条) 与 节点选择(node-select 110条); v10 去掉漏网之鱼兜底组(MATCH): 未被其他组覆盖的流量走首页选中的节点, 不再单独选节点; v11 去掉谷歌FCM(google-fcm 10条, iOS 推送走 APNs 无必要): 其域名/IP 未被其他组覆盖的走首页节点",
+  "fallback": "无兜底组: 12 张分组表从上往下先命中先用, 都没命中走首页选中的节点 (自动分流的国内直连/局域网直连仍在分组规则与模式默认里先判)"
+}

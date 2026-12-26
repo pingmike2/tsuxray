@@ -1,0 +1,20 @@
+# TsuXray 在线分流 - 全球拦截 (REJECT)
+# 格式: classical
+DOMAIN-SUFFIX,doubleclick.net
+DOMAIN-SUFFIX,doubleclick.com
+DOMAIN-SUFFIX,googlesyndication.com
+DOMAIN-SUFFIX,googleadservices.com
+DOMAIN-SUFFIX,google-analytics.com
+DOMAIN-SUFFIX,adnxs.com
+DOMAIN-SUFFIX,adsrvr.org
+DOMAIN-SUFFIX,amazon-adsystem.com
+DOMAIN-SUFFIX,scorecardresearch.com
+DOMAIN-SUFFIX,moatads.com
+DOMAIN-SUFFIX,criteo.com
+DOMAIN-SUFFIX,taboola.com
+DOMAIN-SUFFIX,outbrain.com
+DOMAIN-KEYWORD,doubleclick
+DOMAIN-KEYWORD,googlesyndication
+DOMAIN-KEYWORD,adservice
+# 原默认预设 GEOSITE 广告拦截合并
+GEOSITE,category-ads-all

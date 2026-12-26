@@ -1,0 +1,10 @@
+# TsuXray 在线分流 - Antigravity (Antigravity)
+# 格式: classical (DOMAIN-SUFFIX/DOMAIN/IP-CIDR,no-resolve)
+DOMAIN-SUFFIX,antigravity.google
+DOMAIN-SUFFIX,antigravity.google.com
+DOMAIN-SUFFIX,cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,daily-cloudcode-pa.googleapis.com
+DOMAIN-SUFFIX,antigravity-unleash.goog
+DOMAIN-SUFFIX,generativelanguage.googleapis.com
+# IP 段 (no-resolve, 裸 IP 连接也走本组)
+IP-CIDR,142.250.0.0/15,no-resolve
