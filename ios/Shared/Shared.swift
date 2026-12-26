@@ -260,6 +260,10 @@ struct Command: Codable {
     var op: String
     var exit: String        // 目标节点在核心里的名字
     var lane: String?       // op == lane 时：分组对应的 lane 名
+    // op == control：问核心控制面（/status 等），op 是 control 时才有
+    var method: String?
+    var target: String?
+    var body: String?
 }
 
 enum CommandStore {
@@ -300,4 +304,6 @@ struct CommandReply: Codable {
     var id: String
     var ok: Bool
     var text: String
+    var status: Int?        // control 回执：控制面的 HTTP 状态
+    var body: String?       // control 回执：控制面的回答
 }
