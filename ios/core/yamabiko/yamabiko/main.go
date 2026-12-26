@@ -64,7 +64,7 @@ var knownKeys = map[string]bool{
 	"cc.compete":   true, // read and not used: the panel wrote it into every file, until the rate control that had it was replaced
 	"obfs.enabled": true, "obfs.prefix": true,
 	"look": true, "look-name": true,
-	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true,
+	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true, 
 	"dns":          true,
 	"apps.enabled": true, "apps.smart-dns": true,
 	"apps.direct": true, "apps.smart": true, "apps.proxy": true,

@@ -459,7 +459,7 @@ final class TunnelManager: ObservableObject {
             // 流量也全进隧道，核心一死整机没网且无路可绕；
             // disconnectOnSleep 关：锁屏不断隧道，靠 On-Demand/自愈唤醒。
             proto.includeAllNetworks = false
-            proto.excludeLocalNetworks = true // build32: LAN stays on physical NIC, never wakes extension
+            proto.excludeLocalNetworks = false
             proto.enforceRoutes = false
             proto.disconnectOnSleep = false
             manager.protocolConfiguration = proto
@@ -495,51 +495,10 @@ final class TunnelManager: ObservableObject {
     /// 全局代理档不设 neverConnect（一切走隧道）。
     private func onDemandRules(settings: Settings? = nil,
                                rules: [ManualRule] = []) -> [NEOnDemandRule] {
-        // Global-direct: nothing should ever wake the tunnel.
         if settings?.ruleMode == 2 { return [] }
         let connect = NEOnDemandRuleConnect()
         connect.interfaceTypeMatch = .any
-        guard settings?.ruleMode != 1 else { return [connect] }
-        var domains: [String] = ["cn", "local", "localhost", "home.arpa", "in-addr.arpa", "ip6.arpa"]
-        domains += ConfigBuilder.builtinDirectSuffixes
-        // Manual first, then rule-set-expanded direct domains: expanded
-        // lists can be thousands, so they are sanitised, subsumption-
-        // deduped (a parent suffix covers children) and capped. Broader
-        // (shorter) suffixes win the cap because they cover more wakes.
-        let direct = rules.filter { $0.action == "direct"
-            && ($0.kind == .domain || $0.kind == .suffix) }
-        domains += direct.filter { !$0.expanded }.map { $0.value }
-        domains += direct.filter { $0.expanded }.map { $0.value }
-            .sorted { $0.count < $1.count }
-        var cleaned: [String] = []
-        for raw in domains {
-            var d = raw.lowercased().trimmingCharacters(in: .whitespaces)
-            if d.hasPrefix("*.") { d = String(d.dropFirst(2)) }
-            if d.hasPrefix(".") { d = String(d.dropFirst()) }
-            if d.hasSuffix(".") { d = String(d.dropLast()) }
-            guard !d.isEmpty, !d.contains("*"), !d.contains("/"),
-                  d.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" })
-            else { continue }
-            if cleaned.contains(where: { d == $0 || d.hasSuffix("." + $0) }) { continue }
-            cleaned.append(d)
-            if cleaned.count >= 1024 { break }
-        }
-        // Chunked evaluate rules: one giant matchDomains list risks the
-        // system rejecting/truncating the whole On-Demand set.
-        var out: [NEOnDemandRule] = []
-        var i = 0
-        while i < cleaned.count {
-            let chunk = Array(cleaned[i..<min(i + 128, cleaned.count)])
-            let evaluate = NEOnDemandRuleEvaluateConnection()
-            evaluate.interfaceTypeMatch = .any
-            let rule = NEEvaluateConnectionRule(matchDomains: chunk, andAction: .neverConnect)
-            rule.useProbeURL = false // probing would itself wake the radio
-            evaluate.connectionRules = [rule]
-            out.append(evaluate)
-            i += 128
-        }
-        out.append(connect)
-        return out
+        return [connect]
     }
 
     /// 已有配置（装新包升级上来、隧道还连着）补上 On-Demand，
@@ -848,6 +807,12 @@ final class TunnelManager: ObservableObject {
         minRttMs = (stats["min_rtt_ms"] as? NSNumber)?.doubleValue ?? 0
         btlbwMbps = (stats["btlbw_mbps"] as? NSNumber)?.doubleValue ?? 0
         lossPct = (stats["loss_pct"] as? NSNumber)?.doubleValue ?? 0
+        // cc=auto 的判据：上次实测丢包（百分数值）落盘，下次生成配置时
+        // ConfigBuilder 读它决定 Copa 开不开。只在真有 loss_pct 时写，
+        // 缺字段的 0 不能冒充实测把上次数据冲掉。
+        if let measured = (stats["loss_pct"] as? NSNumber)?.doubleValue {
+            UserDefaults.standard.set(measured, forKey: "lastLossPct")
+        }
         var rtt: [String: Int64] = [:]
         var problem: [String: String] = [:]
         var connections: [String: Int] = [:]
@@ -933,6 +898,15 @@ final class TunnelManager: ObservableObject {
     /// settings/nodes/groups 是重启重连要用的上下文，调用方传进来；
     /// 没传时退回旧行为（返回 false 让调用方弹重连确认）。
     /// 返回 false 表示没处理，调用方自己决定是否重连。
+    /// 全局 paths 改了：核心配置顶层 paths 只有重启才生效，无感切换同节点
+    /// 会被当成功落地而实际不变。直接强制重启隧道用新配置。
+    func restartForPathsChange(node: Node, settings: Settings, nodes: [Node], groups: [NodeGroup]) {
+        guard connected else { return }
+        forceRestart((id: UUID().uuidString, name: coreNodeNames[node.id] ?? "",
+                      node: node, settings: settings, nodes: nodes, groups: groups),
+                     why: "多路径 paths 已改")
+    }
+
     @discardableResult
     func switchLive(to node: Node, settings: Settings? = nil,
                     nodes: [Node] = [], groups: [NodeGroup] = []) -> Bool {

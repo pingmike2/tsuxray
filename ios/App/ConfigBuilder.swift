@@ -230,8 +230,8 @@ enum ConfigBuilder {
         // physicalMemory 是字节、除 2^30 得 GiB，6GB 机型只有约 5.5，
         // 永远够不到 >=6，设置 >4 被静默钳成 4（4GB 机型钳成 2）。
         let memGiB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
-        let connWindow = memGiB >= 5.5 ? "6M" : (memGiB >= 3.5 ? "3M" : "1M")
-        out += "paths = \(max(1, min(8, activeNode.paths)))\n"
+        let connWindow = memGiB >= 3.5 ? "3M" : "1M"
+        out += "paths = \(max(1, min(8, settings.paths)))\n"
         // keepalive 60s（build25）：路径探活已保 NAT 并测活，每客户端
         // 再每 15s 发 keepalive 纯属多唤醒射频。312 的 rest/KeepOpen
         // 按这个间隔走。
@@ -248,7 +248,20 @@ enum ConfigBuilder {
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
         if activeNode.obfs { out += "prefix = \"tls\"\n" }
         // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
-        out += "\n[cc]\nenabled = \(activeNode.cc)\n"
+        // cc=auto（params ccMode=auto）：按上次实测丢包决定——TunnelManager 把
+        // /status 的 loss_pct（百分数值）存进 UserDefaults lastLossPct，
+        // >=2% 开、<2% 关、没数据关（Copa 默认关）。
+        let ccEnabled: Bool
+        if activeNode.ccMode == "auto" {
+            if UserDefaults.standard.object(forKey: "lastLossPct") != nil {
+                ccEnabled = UserDefaults.standard.double(forKey: "lastLossPct") >= 2.0
+            } else {
+                ccEnabled = false
+            }
+        } else {
+            ccEnabled = activeNode.cc
+        }
+        out += "\n[cc]\nenabled = \(ccEnabled)\n"
         out += "\n[streams]\ntcp = \(activeNode.streams)\n"
 
         var lanes: [String: String] = [:]
@@ -413,11 +426,6 @@ enum ConfigBuilder {
         var out: [[String: Any]] = [
             ["type": "field", "port": "53", "outboundTag": "dns-out"],
         ]
-        // 视频类 app 默认先试 QUIC（UDP/443）。隧道里 UDP 走用户态栈、不参与 streams
-        // 的重传/窗口那套，实测比 TCP 慢一截。拒掉 443 的 UDP，逼它们回落到 TCP。
-        if settings.blockUDP443 {
-            out.append(["type": "field", "network": "udp", "port": "443", "outboundTag": "block"])
-        }
         // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
         if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
             out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])

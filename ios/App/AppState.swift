@@ -36,6 +36,14 @@ final class AppState: ObservableObject {
             groups = []
         }
         if activeNodeID == nil { activeNodeID = nodes.first?.id }
+        // paths 迁移：旧版每节点一份，现全局一份。首次升级取当前节点的值，
+        // 之后只认设置；导入链接里的 paths 不再覆盖。
+        if !UserDefaults.standard.bool(forKey: "pathsGlobalMigrated") {
+            if let active = nodes.first(where: { $0.id == activeNodeID }) ?? nodes.first {
+                settings.paths = max(1, min(8, active.paths))
+            }
+            UserDefaults.standard.set(true, forKey: "pathsGlobalMigrated")
+        }
     }
 
     var activeNode: Node? {

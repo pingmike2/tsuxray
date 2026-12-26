@@ -348,7 +348,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let v4 = NEIPv4Settings(addresses: [addr], subnetMasks: ["255.255.255.0"])
         v4.includedRoutes = [NEIPv4Route.default()]
         // 服务器自己不能进隧道，否则节点连不上（核心会把服务器列在 outside 里）
-        v4.excludedRoutes = (serverRoutes(in: config) + Self.lanRoutes).compactMap(route)
+        v4.excludedRoutes = serverRoutes(in: config).compactMap(route)
         settings.ipv4Settings = v4
         // IPv6：只要核心没有明确说「把 v6 留给物理网卡」（route.ipv6 = "direct"），
         // 就把 v6 也配进适配器 —— 官方 yamabiko mobile/vpn 就是这么做的。
@@ -365,8 +365,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let v6 = NEIPv6Settings(addresses: [v6addr], networkPrefixLengths: [64])
             v6.includedRoutes = [NEIPv6Route.default()]
             // 节点服务器如果是 IPv6 地址，也要留在隧道外（否则连不上节点）
-            v6.excludedRoutes = serverRoutesV6(in: config)
-                + Self.lanRoutesV6.map { NEIPv6Route(destinationAddress: $0.0, networkPrefixLength: $0.1) }
+v6.excludedRoutes = serverRoutesV6(in: config)
             settings.ipv6Settings = v6
         }
         // DNS servers must match the core config (domestic mode uses CN
@@ -376,7 +375,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         // by NEDNSSettings, and unknown proxy names must not leak to the
         // system resolver. Direct-name wake avoidance happens earlier,
         // in On-Demand neverConnect, before the extension exists.
-        let dns = NEDNSSettings(servers: dnsServers(in: config))
+        let dns = NEDNSSettings(servers: ["1.1.1.1", "8.8.8.8"])
         dns.matchDomains = [""]
         settings.dnsSettings = dns
         settings.mtu = NSNumber(value: 1280)  // 与核心 tun-mtu 对齐（warp 路径 PMTU 1400）
@@ -536,7 +535,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let v4 = NEIPv4Settings(addresses: ["172.19.0.1"], subnetMasks: ["255.255.255.252"])
         v4.includedRoutes = [NEIPv4Route.default()]
-        v4.excludedRoutes = Self.lanRoutes.compactMap(route)
         settings.ipv4Settings = v4
         let v6 = NEIPv6Settings(addresses: ["fd00::2"], networkPrefixLengths: [64])
         v6.includedRoutes = [NEIPv6Route.default()]
@@ -663,8 +661,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         guard let data = statusBody.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
+        // 312 idle parking reports waiting while healthy; do not call it dead.
         if let waiting = json["waiting"] as? [String: Any],
-           (waiting["waiting"] as? Bool) == true {
+           (waiting["waiting"] as? Bool) == true,
+           let paths = json["paths"] as? [[String: Any]], !paths.isEmpty,
+           paths.allSatisfy({ ($0["dead"] as? Bool) == true }) {
             return false
         }
         if let paths = json["paths"] as? [[String: Any]], !paths.isEmpty {
@@ -821,9 +822,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             let signal = trafficSignal(statusBody: statusBody)
             // 只让隧道流量请求触发自愈：wake/路径变化本身不重启，
             // 直连流量不进会话计数、不触发；有隧道包在等（字节涨/有连接）才重启。
-            if signal.delta > 0 || signal.connections > 0 {
-                if restartCoreInPlace(why: "数据面全死（reason=\(reason)）") { return }
+            if (signal.delta > 0 || signal.connections > 0),
+               let since = unhealthySince, now.timeIntervalSince(since) >= 30 {
+                if restartCoreInPlace(why: "数据面全死30秒（reason=\(reason)）") { return }
             }
+            if unhealthySince == nil { unhealthySince = now }
             if sawHealthy {
                 // 数据面全死：90 秒截止点排程，不退避。到点主动 cancel——
                 // 系统拆掉适配器/默认路由/DNS，手机网络先恢复，而不是

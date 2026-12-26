@@ -68,7 +68,7 @@ struct HomeView: View {
                             Text("\(node.typeLabel) · \(node.endpoint)")
                                 .font(.subheadline).foregroundColor(.secondary)
                             if node.isTsubasa {
-                                Text(node.coreSummary + " · FEC \(node.fec ? "开" : "关") · paths \(node.paths)")
+                                Text(node.coreSummary + " · FEC \(node.fec ? "开" : "关") · paths \(state.settings.paths)")
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }
@@ -162,13 +162,6 @@ struct HomeView: View {
                                 .font(.system(.footnote, design: .monospaced))
                         }
                     }
-                    if tunnel.connected && tunnel.lossPct > 1, let node = state.activeNode,
-                       node.isTsubasa, !node.cc, state.settings.autoCC {
-                        Button("丢包 \(String(format: "%.1f", tunnel.lossPct))%：开 Copa 并重连") {
-                            applyCC(node)
-                        }
-                        .font(.footnote)
-                    }
                     if tunnel.connected {
                         Button(speedTesting ? "测速中…" : "测速（下载 10 MB）") { runSpeedTest() }
                             .disabled(speedTesting)
@@ -257,17 +250,6 @@ struct HomeView: View {
         Task { await tunnel.connect(node: node, settings: settings, nodes: state.nodes, groups: state.groups) }
     }
 
-    /// 丢包高时一键开 Copa：改节点 → 重连生效。
-    private func applyCC(_ node: Node) {
-        var copy = node
-        copy.cc = true
-        state.update(copy)
-        if tunnel.connected { tunnel.disconnect() }
-        Task {
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            await tunnel.connect(node: copy, settings: state.settings, nodes: state.nodes, groups: state.groups)
-        }
-    }
 
     /// 走当前隧道下载 10MB 测真实速度（在 App 里跑，流量本来就过 VPN）。
     private func runSpeedTest() {

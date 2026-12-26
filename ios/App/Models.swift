@@ -29,9 +29,28 @@ struct Node: Codable, Identifiable, Hashable {
     // 之前默认成"开"，服务端开的是 look，收到带混淆的握手就不认——连不上。
     var obfs: Bool = false
     var cc: Bool = false
+    /// Copa 档位：auto / on / off。auto 存 params["ccMode"]（不加新字段，
+    /// 旧版存下的节点 JSON 照样能解），此时 cc 本身保持 false（默认关），
+    /// 真开不开由 ConfigBuilder 按上次实测丢包决定。on/off 不留 ccMode。
+    var ccMode: String {
+        get { params["ccMode"] == "auto" ? "auto" : (cc ? "on" : "off") }
+        set {
+            switch newValue {
+            case "auto":
+                params["ccMode"] = "auto"
+                cc = false
+            case "on":
+                params.removeValue(forKey: "ccMode")
+                cc = true
+            default:
+                params.removeValue(forKey: "ccMode")
+                cc = false
+            }
+        }
+    }
     var streams: Bool = true
     var transport: String = "auto"     // auto / udp / tcp / faketcp / faketcp-auto
-    var paths: Int = 4
+    var paths: Int = 4 // 旧字段仅兼容解码/导入迁移，实际由 Settings.paths 全局控制
     // rc.3 / 300.04 服务端的参数（核心 300.04 起支持）
     var look: String = ""              // "" / quic / tls：QUIC(TLS) 伪装；开着时 obfs 不生效
     var via: String = ""               // 中转链密码：有它时 server 是第一跳中转
@@ -88,7 +107,7 @@ struct Node: Codable, Identifiable, Hashable {
     var fingerprintKey: String {
         [type, endpoint, password, uuid, String(alterId), method, username, security, sni,
          network, path, host, flow, publicKey, shortId, fingerprint,
-         String(fec), String(obfs), String(cc), String(streams), transport, String(paths),
+         String(fec), String(obfs), String(cc), ccMode, String(streams), transport,
          look, via, hop, maxRate]
             .joined(separator: "|")
     }
@@ -103,10 +122,9 @@ struct Settings: Codable {
     var dnsDirect: String = "https://223.5.5.5/dns-query"
     var dnsProxy: String = "https://1.1.1.1/dns-query"
     var fecTarget: String = "0.0005"
+    var paths: Int = 4           // 全局多路径并发 1...8，所有节点共用
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
     var providers: [RuleProvider] = []   // Clash rule-providers
-    var blockUDP443: Bool = true // 拒 UDP/443（QUIC）逼应用回 TCP 走 streams（Xray 路径）
-    var autoCC: Bool = true      // 看丢包给提示：点一下开 Copa 并重连
 
     static let ruleModes = ["国内直连", "全局代理", "全局直连"]
     static let ipv6Modes = ["自动 (省电, v6 直连)", "禁止 (逼回 IPv4, 较耗电)", "允许 (直连)",
@@ -115,8 +133,7 @@ struct Settings: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, logLevel, providers,
-             blockUDP443, autoCC
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, paths, logLevel, providers
     }
 
     // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
@@ -128,10 +145,9 @@ struct Settings: Codable {
         dnsDirect = try c.decodeIfPresent(String.self, forKey: .dnsDirect) ?? "https://223.5.5.5/dns-query"
         dnsProxy = try c.decodeIfPresent(String.self, forKey: .dnsProxy) ?? "https://1.1.1.1/dns-query"
         fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
+        paths = max(1, min(8, try c.decodeIfPresent(Int.self, forKey: .paths) ?? 4))
         logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
         providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
-        blockUDP443 = try c.decodeIfPresent(Bool.self, forKey: .blockUDP443) ?? true
-        autoCC = try c.decodeIfPresent(Bool.self, forKey: .autoCC) ?? true
     }
 }
 
@@ -618,7 +634,15 @@ enum LinkCodec {
             // 旧单端口节点的混淆被丢掉，服务端开着 obfs 的从此连不上）。
             let obfsValue = (q["obfs"] ?? "").lowercased()
             node.obfs = !obfsValue.isEmpty && !["0", "false", "off", "no"].contains(obfsValue)
-            node.cc = flag(q["cc"], default: false)
+            // cc=auto：存 ccMode=auto、cc 保持 false（默认关），连接时按上次
+            // 实测丢包（lastLossPct）决定开不开；cc=1/on 开、0/off/没写 关。
+            if (q["cc"] ?? "").lowercased() == "auto" {
+                node.cc = false
+                node.params["ccMode"] = "auto"
+            } else {
+                node.cc = flag(q["cc"], default: false)
+                node.params.removeValue(forKey: "ccMode")
+            }
             node.streams = flag(q["streams"], default: true)
             // 官方格式用 transport；安卓版导出 auto 时写成 x-transport（官方没有 auto 这档）
             let transport = (q["transport"] ?? q["x-transport"] ?? "auto").lowercased()
@@ -764,7 +788,7 @@ extension Node {
         if let also = params["also"], !also.isEmpty {
             query.append("also=\(also.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? also)")
         }
-        query.append("paths=\(max(1, min(8, paths)))")
+        // paths 全局设置在顶层配置写，不再进节点 URI
         let hash = name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? name
         return "tsubasa://\(credential)@\(endpoint)"
             + (query.isEmpty ? "" : "?" + query.joined(separator: "&")) + "#\(hash)"
@@ -776,15 +800,17 @@ extension Node {
         switch type {
         case "tsubasa":
             let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
+            // 分享链接字段对齐：x-transport / look / sni / fec / cc / streams / hop。
+            // paths 是本机客户端参数，不进分享链接（核心 URI 里照样带，见 tsubasaCoreURI）。
             var out = "tsubasa://\(credential)@\(endpoint)?x-transport=\(transport == "tcp" ? "faketcp" : transport)"
             if !look.isEmpty, look != "none" {
                 out += "&look=\(look)"
-                if !sni.isEmpty { out += "&sni=\(sni.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sni)" }
             } else if obfs { out += "&obfs=tls" }
-            out += "&fec=\(fec ? 1 : 0)&cc=\(cc ? 1 : 0)&streams=\(streams ? 1 : 0)&paths=\(max(1, min(8, paths)))"
+            if !sni.isEmpty { out += "&sni=\(sni.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sni)" }
+            out += "&fec=\(fec ? 1 : 0)&cc=\(ccMode == "auto" ? "auto" : (cc ? "1" : "0"))&streams=\(streams ? 1 : 0)"
+            if !hop.isEmpty { out += "&hop=\(hop)" }
             if let also = params["also"], !also.isEmpty { out += "&also=\(also)" }
             if !via.isEmpty { out += "&via=\(via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via)" }
-            if !hop.isEmpty { out += "&hop=\(hop)" }
             if !maxRate.isEmpty { out += "&max-rate=\(maxRate)" }
             return out + "#\(hash)"
         case "vless", "trojan":
