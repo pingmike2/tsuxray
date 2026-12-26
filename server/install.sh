@@ -85,11 +85,12 @@ show_link(){
   load_conf; local ip; ip=$(public_ip)
   # 优先用核心自带 -link 生成（与客户端完全兼容），失败则手工拼
   local link
-  link=$(TSUBASA_PASSWORD="$PASSWORD" "$BIN" $(flags) -link "$ip" 2>/dev/null | grep -o 'tsubasa://[^ ]*' | head -1)
+  link=""
   if [ -z "$link" ]; then
-    link="tsubasa://$PASSWORD@$ip:$PORT?paths=$PATHS&fec=1&streams=1&x-transport=auto"
+    link="tsubasa://$PASSWORD@$ip:$PORT?x-transport=auto"
     [ -n "$LOOK" ] && link="$link&look=$LOOK"
-    [ -n "$LOOK_NAME" ] && link="$link&look-name=$LOOK_NAME"
+    [ -n "$LOOK_NAME" ] && link="$link&sni=$LOOK_NAME"
+    link="$link&fec=1&cc=0&streams=1&hop=10m"
     link="$link#$NAME"
   fi
   echo "节点链接: $link"
