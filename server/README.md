@@ -1,7 +1,7 @@
 # tsubasa-onekey
 
 自己的一键安装项目：tsubasa 312.25 服务端（`tsubasa-tun -mode server`）安装/管理脚本。
-菜单形式参考 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 的服务端一键脚本（s.sh），代码自研未复制；核心二进制下载官方
+菜单形式参考 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 的服务端一键脚本（s.sh）；核心二进制下载官方
 [AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa) release 并做 sha256 校验。
 
 ## 一键安装
