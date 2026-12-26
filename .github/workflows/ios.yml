@@ -148,6 +148,13 @@ jobs:
               "$LDID" -S "$item" || true
             fi
           done
+          # 版本号对上 project.yml 的 MARKETING_VERSION，别又把旧版本号发出去
+          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
+          BVER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
+          WANT=$(grep -m1 'MARKETING_VERSION' ios/project.yml | sed 's/.*"\(.*\)"/\1/')
+          WB=$(grep -m1 'CURRENT_PROJECT_VERSION' ios/project.yml | sed 's/.*"\(.*\)"/\1/')
+          echo "IPA 版本 $VER ($BVER)，project.yml 写的是 $WANT ($WB)"
+          [ "$VER" = "$WANT" ] && [ "$BVER" = "$WB" ] || { echo "版本号不一致，停"; exit 1; }
           rm -rf Payload "${APP_NAME}.ipa"
           mkdir Payload
           cp -R "$APP" Payload/
