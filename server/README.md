@@ -7,7 +7,7 @@
 ## 一键安装
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/ryty1/tsubasa-onekey/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/ryty1/tsuxray/main/server/install.sh)
 ```
 
 （仓库建好后把上面地址换成自己的；也可以下载本项目后 `sudo bash install.sh`）
