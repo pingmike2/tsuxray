@@ -19,7 +19,6 @@ import (
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/countries"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/netstack"
 )
 
 // The names desk: DNS questions read on the adapter, and each name sent the way
@@ -255,25 +254,21 @@ type deskParts struct {
 	carry6    bool
 	physIndex int
 	physName  string
+	out       func() (iface, gateway string) // the way out of the machine now (netcfg.Routes.Out); nil: not known
 	write     func([]byte) error
 	hosts     names.HostRouter
 	logf      func(string, ...any)
-	// Where the two resolvers' sockets are opened, when not as below: a run
-	// whose adapter is the system's opens the probes' inside the tunnel itself.
+	// Where the two resolvers' sockets are opened: domestic ones outside the
+	// tunnel whatever the routes say; probes, if nil, as the system routes them
+	// (a run whose adapter is the system's opens them inside it itself).
 	domesticDial, probeDial func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 // domesticUpstream is the resolvers for names that go direct.
 func domesticUpstream(p deskParts) *names.Upstream {
-	up := &names.Upstream{Servers: p.cfg.Domestic, Stagger: 300 * time.Millisecond}
-	if p.physIndex > 0 {
-		// Bound to the physical interface: the question stays outside the
-		// tunnel whatever the routes say.
-		dialer := netstack.NewBoundDialer(p.physIndex, p.physName)
-		up.Dial = dialer.DialContext
-	}
-	if p.domesticDial != nil {
-		up.Dial = p.domesticDial
+	up := &names.Upstream{Servers: p.cfg.Domestic, Stagger: 300 * time.Millisecond, Dial: p.domesticDial}
+	if p.cfg.SystemDomestic && p.out != nil {
+		up.Current = domesticNow(p.cfg.Domestic, p.out)
 	}
 	for _, r := range p.cfg.Domestic {
 		if r.URL != "" && !r.Addr.IsValid() {
@@ -316,6 +311,8 @@ func newDesk(p deskParts) (*names.Desk, error) {
 		Subnet:     p.cfg.Subnet,
 		Own:        func(port uint16) bool { return probe.Owns(port) || domestic.Owns(port) },
 		Routes:     p.hosts,
+		Hosts:      insideNamed,
+		HostsAt:    insideAsked,
 		ServeStale: p.cfg.ServeStale,
 		ToApp:      p.write,
 		Logf:       p.logf,

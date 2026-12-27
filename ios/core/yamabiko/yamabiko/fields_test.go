@@ -380,6 +380,9 @@ no-key = ["192.168.1.50"]
 [gateway]
 enabled = false
 lan = ["192.168.1.0/24"]
+[mesh]
+dir = "mesh"
+find = false
 [socks-keys]
 phone = "`+key+`"
 [subscription]
@@ -396,12 +399,16 @@ active = "b"
 tun-addr = "10.9.0.2/24"
 look = "quic"
 look-name = "www.example.org"
+[lanes]
+g1 = "b"
+[route]
+default-lane = "g1"
 `)
 	// The test's configs must name every key yamabiko knows, or it tests less
 	// than it says.
 	for k := range knownKeys {
 		// server and route.china-direct: the old spellings of exits and route.domestic
-		if k != "server" && k != "route.china-direct" && k != "route.default-lane" && !full.Has(k) && !withNodes.Has(k) {
+		if k != "server" && k != "route.china-direct" && !full.Has(k) && !withNodes.Has(k) {
 			t.Errorf("the test config lacks %s", k)
 		}
 	}

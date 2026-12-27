@@ -90,6 +90,14 @@ func TestControlManagesDeviceKeys(t *testing.T) {
 	if len(lanAddrs()) > 0 && (resp.StatusCode != 200 || !strings.HasPrefix(string(b), "\x89PNG")) {
 		t.Fatalf("QR: %d, %d bytes", resp.StatusCode, len(b))
 	}
+	// An invitation is drawn as well, up to what a code holds.
+	for n, want := range map[int]int{200: http.StatusOK, 400: http.StatusRequestEntityTooLarge} {
+		if resp, err := c.Post("http://"+addr+"/qr", "text/plain", strings.NewReader(strings.Repeat("a", n))); err != nil || resp.StatusCode != want {
+			t.Fatalf("a code of %d letters: %v %v", n, resp, err)
+		} else {
+			resp.Body.Close()
+		}
+	}
 	if resp, err := c.Get("http://" + addr + "/socks/qr?name=phone&i=0"); err == nil {
 		resp.Body.Close()
 		if resp.StatusCode != 404 {

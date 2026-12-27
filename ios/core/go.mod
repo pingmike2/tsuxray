@@ -3,7 +3,7 @@ module github.com/pingmike2/tsuxray/ios/core
 go 1.27.5
 
 require (
-	github.com/AFK-in-RL/tsubasa v1.312.25
+	github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e
 	github.com/sagernet/gvisor v0.0.0-20250811.0-sing-box-mod.1
 	github.com/xtls/libxray v1.261222.0
 	golang.org/x/net v0.65.0

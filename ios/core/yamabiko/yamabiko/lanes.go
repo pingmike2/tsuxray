@@ -88,16 +88,13 @@ func validateLanes(d *conf.Doc) (map[string]string, error) {
 // setLaneInConfig records the node a lane is set to, for the next run. The
 // caller holds the config lock.
 func setLaneInConfig(cfgPath, lane, node string) error {
-	d, err := conf.ParseFile(cfgPath)
-	if err != nil {
-		return err
-	}
-	f := fieldsFromDoc(d)
-	if _, ok := f.Lanes[lane]; !ok {
-		return fmt.Errorf("the config has no lane %q", lane)
-	}
-	f.Lanes[lane] = node
-	return writeCheckedConfig(cfgPath, composeTOML(f, d.Str("password", "")))
+	return editFields(cfgPath, func(f *cfgFields) error {
+		if _, ok := f.Lanes[lane]; !ok {
+			return fmt.Errorf("the config has no lane %q", lane)
+		}
+		f.Lanes[lane] = node
+		return nil
+	})
 }
 
 // laneNet is an address rule that names a lane.

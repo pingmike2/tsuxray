@@ -117,7 +117,7 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		Win: win, MaxWire: mtu, Policy: pol,
 		FEC:  relay.FECConfig{Enabled: d.Bool("fec.enabled", false), MaxGen: fecGen, MinRedundancy: fecMin, ResidualTarget: fecTarget, HARQ: d.Bool("fec.harq", true)},
 		CC:   d.Bool("cc.enabled", false),
-		Obfs: d.Bool("obfs.enabled", false), ObfsPrefix: d.Str("obfs.prefix", "none"),
+		Obfs: d.Bool("obfs.enabled", false), ObfsPrefix: d.Str("obfs.prefix", ""),
 		Look: configLook(d), LookName: configLookName(d),
 		Transport: relayTransportForYamabiko(tp),
 	}
@@ -142,7 +142,7 @@ func validateYamabikoDoc(d *conf.Doc) error {
 			return fmt.Errorf("node %q config: %w", n.Name, err)
 		}
 	}
-	if len(nodes) == 0 && configPassword(d) == "" {
+	if len(nodes) == 0 && configPassword(d) == "" && !noExit(d) {
 		return fmt.Errorf("password required (TSUBASA_PASSWORD env or password in config)")
 	}
 
@@ -275,6 +275,12 @@ func usableIPv4Host(pfx netip.Prefix) bool {
 }
 
 func validateEndpointList(d *conf.Doc) error {
+	if noExit(d) {
+		if active := configActive(d); active != "" {
+			return fmt.Errorf("active exit %q does not exist", active)
+		}
+		return nil
+	}
 	nodes, err := nodesFromDoc(d)
 	if err != nil {
 		return err
@@ -290,7 +296,7 @@ func validateEndpointList(d *conf.Doc) error {
 				return fmt.Errorf("node %q has no password and no global password is configured", n.Name)
 			}
 		}
-		if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
+		if active := configActive(d); active != "" && !seen[active] {
 			return fmt.Errorf("active node %q does not exist", active)
 		}
 		if proxyListen(d) != "" {
@@ -317,7 +323,7 @@ func validateEndpointList(d *conf.Doc) error {
 			count++
 		}
 		if count > 0 {
-			if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
+			if active := configActive(d); active != "" && !seen[active] {
 				return fmt.Errorf("active exit %q does not exist", active)
 			}
 			return nil
@@ -343,10 +349,28 @@ func validateEndpointList(d *conf.Doc) error {
 	if count == 0 {
 		return fmt.Errorf(`no exits configured (set exits=["name=host:port",...] or server="host:port")`)
 	}
-	if active := strings.TrimSpace(d.Str("active", "")); active != "" && !seen[active] {
+	if active := configActive(d); active != "" && !seen[active] {
 		return fmt.Errorf("active server %q does not exist", active)
 	}
 	return nil
+}
+
+// noExit says whether a configuration names no exit and may do without: one that has
+// this machine in a network of its owner's (mesh.dir), or says in so many words that
+// there is none (nodes = []), and has not just left it out.
+func noExit(d *conf.Doc) bool {
+	return proxyListen(d) == "" && len(d.Strs("nodes"))+len(d.Strs("exits"))+len(d.Strs("server")) == 0 &&
+		(d.Str("mesh.dir", "") != "" || d.Has("nodes") || d.Has("exits"))
+}
+
+// configActive is the exit of the config that a run starts on, "" for its first: the
+// one it names, unless that is a machine of the network (meshexit.go), of which the
+// config cannot say whether there is one.
+func configActive(d *conf.Doc) string {
+	if active := strings.TrimSpace(d.Str("active", "")); !goesInside(active) {
+		return active
+	}
+	return ""
 }
 
 func validateHostPort(addr string) error {

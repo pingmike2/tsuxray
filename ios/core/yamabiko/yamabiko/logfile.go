@@ -3,10 +3,14 @@
 package yamabiko
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+
+	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/logs"
 )
 
 // logFile is the log on disk. A yamabiko the panel started, or the system,
@@ -30,12 +34,12 @@ func openLogFile(path string) (*logFile, error) {
 func (l *logFile) open() error {
 	_, err := os.Lstat(l.path)
 	made := err != nil
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|noFollow, 0o600)
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|conf.NoFollow, 0o600)
 	if err != nil {
 		return err
 	}
 	if made {
-		likeOwner(f, filepath.Dir(l.path)) // the panel reads it, and has the user's rights
+		conf.LikeOwner(f, filepath.Dir(l.path)) // the panel reads it, and has the user's rights
 	}
 	fi, err := f.Stat()
 	if err != nil {
@@ -70,4 +74,18 @@ func (l *logFile) Write(p []byte) (int, error) {
 		l.size += int64(n)
 	}
 	return len(p), nil
+}
+
+// coreLog is what main points the log package at; the control plane serves it.
+var coreLog = logs.New(1000)
+
+// logOutput is where the log goes: the ring GET /logs serves, the file if
+// there is one (nil: none), then stderr. That comes last: a yamabiko started
+// without a console (the panel starts one detached) has none, and a write
+// there fails, which stops the rest of a MultiWriter.
+func logOutput(file *logFile, stderr io.Writer) io.Writer {
+	if file == nil {
+		return io.MultiWriter(coreLog, stderr)
+	}
+	return io.MultiWriter(coreLog, file, stderr)
 }

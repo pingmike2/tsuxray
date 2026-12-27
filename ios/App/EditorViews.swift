@@ -65,7 +65,7 @@ struct NodeEditorView: View {
                         }
                     }
                     Section(
-                        header: Text("rc.3 / 300.04 服务端"),
+                        header: Text("look 伪装 / 313 服务端"),
                         footer: Text("""
                         look：QUIC 伪装。开着时混淆不生效（两者不共用），需要服务端也开了 -look。
                         服务端是 rc.2.5（旧版）就留「关」。核心 300.04 起支持，rc.3 与 300.04 服务端互通，旧服务端照连。
@@ -75,9 +75,23 @@ struct NodeEditorView: View {
                             Text("quic (UDP，推荐)").tag("quic")
                             Text("tls (TCP)").tag("tls")
                         }
+                        Toggle("浏览器 hello (hello=browser)", isOn: Binding(
+                            get: { node.helloBrowser }, set: { node.helloBrowser = $0 }))
+                            .disabled(node.look.isEmpty)
+                        if node.look.isEmpty {
+                            Text("hello 只在 look 伪装开着时生效；服务端升到 313 后打开")
+                                .font(.caption).foregroundColor(.secondary)
+                        } else if node.helloBrowser {
+                            Text("连接与节点探测都按浏览器式 hello 握手（服务端需 313）")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
                         TextField("伪装域名 (sni)", text: $node.sni)
                             .autocapitalization(.none).disableAutocorrection(true)
                             .disabled(node.look.isEmpty)
+                        if node.effectiveSNI != node.sni {
+                            Text("313: 这个域名部分网络会拦、隧道停滞约三分钟，连接时自动换成 \(node.effectiveSNI)")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
                         TextField("端口跳跃 hop（如 10m，空=关）", text: $node.hop)
                             .autocapitalization(.none).disableAutocorrection(true)
                         TextField("上行限速 max-rate（如 30M，空=不限）", text: $node.maxRate)

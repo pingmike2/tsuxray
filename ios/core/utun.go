@@ -173,6 +173,12 @@ type flowAdapter struct{ d *utunDevice }
 
 func (a flowAdapter) WritePacket(pkt []byte) { _ = a.d.WritePacket(pkt) }
 
+// ChangeSettings is 313's addition to the PacketFlow interface. We do not
+// use meshes/exit switching, so there is nothing to apply.
+func (a flowAdapter) ChangeSettings(settings string) {
+	Trace("go: ChangeSettings ignored: " + settings)
+}
+
 // hold keeps the descriptor alive for the life of the process: the tunnel
 // owns it now, and the Go runtime should not be given it to close.
 var _ = os.Stderr

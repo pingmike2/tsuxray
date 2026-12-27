@@ -30,6 +30,11 @@ type PacketFlow interface {
 	// bytes are valid during the call alone: an implementation that keeps
 	// them copies them.
 	WritePacket(packet []byte)
+	// ChangeSettings says that the adapter is to be given these from now on, in place of
+	// what StartTunnel returned: an exit was chosen where there was none, or none in its
+	// place, or without one the machines of the owner's network are others. It is to
+	// return soon.
+	ChangeSettings(settings string)
 }
 
 var tunnel struct {
@@ -76,10 +81,15 @@ func (d *flowDevice) Close() error                 { return nil }
 // returns as JSON:
 // {"address", "prefix", "mtu", "dns": [...], "outside": [...], "ipv6"},
 // and "address6" and "prefix6" where the config has IPv6 carried.
-// outside lists the IPv4 networks to keep outside the adapter. stateDir is a
-// directory of the application's own where what the names desk's probes found
-// and the copies of the lists named by address are kept between runs; empty
-// keeps nothing, and fetches no list.
+// outside lists the IPv4 networks to keep outside the adapter. Where there is no exit
+// (exits = []), "inside" lists all that is to come in: the other machines of the owner's
+// network and what is behind them; and dns is to be asked for names that end in one of
+// "names" alone. stateDir is a directory of the application's own where what the names
+// desk's probes found, the copies of the lists named by address and what this phone has of
+// the network are kept between runs; empty keeps nothing, and fetches no list.
+//
+// The network is seen to by TunnelControl, as from the panel: GET /mesh, POST /mesh/join,
+// GET /at/NAME/... (docs/how-it-works.md).
 //
 // It returns an error, and leaves nothing running, if the configuration is
 // wrong, if a tunnel is running already, or if the tunnel has not come up
@@ -107,8 +117,11 @@ func StartTunnel(config, stateDir string, flow PacketFlow) (string, error) {
 	ready := make(chan up, 1)
 	failed := make(chan error, 1)
 	go func() {
-		err := yamabiko.RunTunnel(ctx, []byte(config), dev, yamabiko.TunnelOptions{StateDir: stateDir},
-			func(s yamabiko.TunnelSettings, t *yamabiko.Tunnel) { ready <- up{s, t} })
+		err := yamabiko.RunTunnel(ctx, []byte(config), dev, yamabiko.TunnelOptions{StateDir: stateDir, Changed: func(s yamabiko.TunnelSettings) {
+			if b, err := json.Marshal(s); err == nil {
+				flow.ChangeSettings(string(b))
+			}
+		}}, func(s yamabiko.TunnelSettings, t *yamabiko.Tunnel) { ready <- up{s, t} })
 		tunnel.Lock()
 		if tunnel.done == done { // not stopped and started again meanwhile
 			tunnel.cancel, tunnel.in, tunnel.run = nil, nil, nil
@@ -210,6 +223,16 @@ func TunnelControl(method, target, body string) string {
 	}
 	b, _ := json.Marshal(map[string]any{"status": status, "body": string(answer)})
 	return string(b)
+}
+
+// FirstConfig is a configuration made from what a person has pasted: the links of
+// servers, the address of a subscription, which is fetched, or nothing, for a phone that
+// goes out by no exit until one is chosen. home is the country whose networks stay
+// outside the tunnel, as its two letters.
+func FirstConfig(pasted, home string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startWait)
+	defer cancel()
+	return yamabiko.FirstConfig(ctx, pasted, home, "")
 }
 
 // DeriveKeys derives the key of every password a configuration names and
