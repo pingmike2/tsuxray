@@ -1,0 +1,181 @@
+name: ios
+
+# TsuXray 的 iOS 版：两个 Go 核心（tsubasa 的 yamabiko、Xray 的 libXray）编进一个
+# gomobile framework，Swift 的 App 与打包隧道扩展围绕它编译，产出无签名 IPA 并发
+# 到 Releases（TrollStore / 越狱自签安装）。
+#
+# 只在编译相关的东西变了或手动触发时构建：文档、README 改动不烧 runner 分钟。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOMOD_VERSION: v0.0.0-20261011034528-197770444867
+  HEV_VERSION: 5.20.0
+  XRAY_VERSION: v26.12.22
+  XCODEGEN_VERSION: 2.49.1
+  LDID_VERSION: v2.1.5-procursus8
+  APP_NAME: TsuXray
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ios/core/go.mod
+          cache-dependency-path: ios/core/go.sum
+
+      - name: 核心自测（tsubasa 起停 / Xray 起停）
+        working-directory: ios/core
+        run: |
+          set -uo pipefail
+          # 这一步是整个流程里第一个要下依赖的；核心缓存失效后新依赖全要现下，
+          # 撞上 runner 到 proxy.golang.org 的 DNS/i-o 抖动就整轮白跑。
+          # 下载单独重试（和测试分开：抖动重试下载即可，不必重跑测试），5 次都失败再报错。
+          for attempt in 1 2 3 4 5; do
+            if go mod download; then break; fi
+            echo "第 $attempt 次下载依赖失败，等 15 秒再试"
+            [ "$attempt" -lt 5 ] || { echo "依赖始终下载不下来（proxy.golang.org 不通）"; exit 1; }
+            sleep 15
+          done
+          go test -timeout 200s ./...
+
+      - name: 核心 framework 缓存
+        id: corecache
+        uses: actions/cache@v4
+        with:
+          path: ios/Frameworks/TsuxrayCore.xcframework
+          # 缓存键必须覆盖整个 ios/core：vendor 进去的 yamabiko 改了（ios/core/yamabiko/**）
+          # 而 core.go/go.mod/go.sum 没变时，键不变会命中旧 xcframework，改动根本进不了包。
+          key: core-${{ runner.os }}-${{ hashFiles('ios/core/**') }}
+
+      - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
+        if: steps.corecache.outputs.cache-hit != 'true'
+        working-directory: ios/core
+        env:
+          GOSUMDB: "off"
+        run: |
+          set -uo pipefail
+          GOBIN="$(go env GOPATH)/bin"
+          # runner 上 proxy.golang.org / sumdb 偶发 i/o timeout，整段重试 3 次
+          ok=0
+          for attempt in 1 2 3; do
+            if (
+              set -e
+              go install "golang.org/x/mobile/cmd/gomobile@${GOMOD_VERSION}"
+              go install "golang.org/x/mobile/cmd/gobind@${GOMOD_VERSION}"
+              "$GOBIN/gomobile" init
+              mkdir -p ../Frameworks
+              "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 \
+                -o ../Frameworks/TsuxrayCore.xcframework .
+            ); then ok=1; break; fi
+            echo "gomobile bind 第 ${attempt} 次失败，20 秒后重试"
+            sleep 20
+          done
+          [ "$ok" = "1" ] || exit 1
+          du -sh ../Frameworks/TsuxrayCore.xcframework
+
+      - name: tun2socks 与 geodata 缓存
+        id: assetcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/Frameworks/HevSocks5Tunnel.xcframework
+            ios/Tunnel/Assets/geoip.dat
+            ios/Tunnel/Assets/geosite.dat
+          key: assets-${{ runner.os }}-hev${{ env.HEV_VERSION }}-xray${{ env.XRAY_VERSION }}
+
+      - name: tun2socks 与 geodata
+        if: steps.assetcache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ios/Frameworks ios/Tunnel/Assets
+          curl -fsSL -o /tmp/hev.zip \
+            "https://github.com/EbrahimTahernejad/Tun2SocksKit/releases/download/${HEV_VERSION}/HevSocks5Tunnel.xcframework.zip"
+          unzip -q -o /tmp/hev.zip -d ios/Frameworks
+          curl -fsSL -o /tmp/xray.zip \
+            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-android-arm64-v8a.zip"
+          unzip -q -o /tmp/xray.zip geoip.dat geosite.dat -d ios/Tunnel/Assets
+          ls -la ios/Frameworks ios/Tunnel/Assets
+
+      - name: 生成工程并无签名编译
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          # 直接下二进制，不走 brew（brew 的 xcodegen/ldid 会连带升降依赖，慢且偶发 link 失败）
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${XCODEGEN_VERSION}/xcodegen.zip"
+          unzip -q -o /tmp/xcodegen.zip -d /tmp/xcodegen
+          export PATH="/tmp/xcodegen/xcodegen/bin:$PATH"
+          xcodegen generate
+          xcodebuild -project TsuXray.xcodeproj -scheme TsuXray -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包 IPA（ldid 伪签名，含隧道扩展的 VPN 权限）
+        id: package
+        run: |
+          set -euo pipefail
+          APP="ios/build/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          test -d "$APP/PlugIns/TsuXrayTunnel.appex" || { echo "没有隧道扩展"; ls -R "$APP"; exit 1; }
+          curl -fsSL -o /tmp/ldid "https://github.com/ProcursusTeam/ldid/releases/download/${LDID_VERSION}/ldid_macosx_x86_64"
+          chmod +x /tmp/ldid
+          LDID=/tmp/ldid
+          "$LDID" 2>&1 | head -1 || true
+          "$LDID" -Sios/App/App.entitlements "$APP/${APP_NAME}"
+          "$LDID" -Sios/Tunnel/Tunnel.entitlements "$APP/PlugIns/TsuXrayTunnel.appex/TsuXrayTunnel"
+          find "$APP" \( -name "*.dylib" -o -name "*.framework" -type d \) -print | while read -r item; do
+            if [ -d "$item" ]; then
+              name=$(basename "$item" .framework)
+              [ -f "$item/$name" ] && "$LDID" -S "$item/$name" || true
+            else
+              "$LDID" -S "$item" || true
+            fi
+          done
+          rm -rf Payload "${APP_NAME}.ipa"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "${APP_NAME}.ipa" Payload
+          ls -lh "${APP_NAME}.ipa"
+          echo "ipa=${APP_NAME}.ipa" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TsuXray-ipa
+          path: TsuXray.ipa
+
+      - name: 发到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # tag 跟 project.yml 的 MARKETING_VERSION 走：升了版本就发新 Release，
+          # 不再写死覆盖旧的那个。
+          VERSION=$(grep -m1 'MARKETING_VERSION:' ios/project.yml | sed 's/.*"\(.*\)".*/\1/')
+          TAG="ios-v${VERSION}"
+          # 同一版本重跑覆盖同一个 tag；不同版本是另一个 Release
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" TsuXray.ipa \
+            --title "TsuXray iOS ${TAG}" \
+            --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
+
+          - 两种节点：tsubasa 隧道（yamabiko 核心直喂适配器）与普通节点（Xray-core + hev-socks5-tunnel）
+          - iOS 15.0+，arm64
+          - 安装后首次连接需要在设置里允许 VPN 配置
+          - 构建：$(date -u +%Y-%m-%dT%H:%M:%SZ) / ${GITHUB_SHA::7}"
