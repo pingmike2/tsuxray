@@ -182,6 +182,30 @@ func reply(query []byte, q question, rcode int) []byte {
 	return out
 }
 
+// hostTTL is how long an answer about a name of our own holds: a machine that
+// is given another address is found again within it.
+const hostTTL = 30
+
+// hostReply answers query with those of addrs that are of the type it asks for.
+func hostReply(query []byte, q question, addrs []netip.Addr) []byte {
+	out := reply(query, q, rcodeOK)
+	n := uint16(0)
+	for _, a := range addrs {
+		if q.Type == typeA && !a.Is4() || q.Type == typeAAAA && !a.Is6() || q.Type != typeA && q.Type != typeAAAA {
+			continue
+		}
+		out = append(out, 0xC0, dnsHeader) // the name in the question
+		out = binary.BigEndian.AppendUint16(out, q.Type)
+		out = binary.BigEndian.AppendUint16(out, classIN)
+		out = binary.BigEndian.AppendUint32(out, hostTTL)
+		out = binary.BigEndian.AppendUint16(out, uint16(len(a.AsSlice())))
+		out = append(out, a.AsSlice()...)
+		n++
+	}
+	binary.BigEndian.PutUint16(out[6:], n)
+	return out
+}
+
 // buildQuery makes a query for name's type-typ records. With a valid subnet it
 // carries the EDNS client-subnet option (RFC 7871) naming it: the resolver is
 // asked to answer as it would a client there.

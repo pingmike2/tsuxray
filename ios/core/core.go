@@ -21,7 +21,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,20 +39,10 @@ func init() {
 }
 
 // Version is this binding's version.
-func Version() string { return "0.4.2" }
+func Version() string { return "0.4.3" }
 
-// TsubasaVersion is the tunnel core's version: just the release number, as
-// the About page shows it. yam.Version() returns a whole build banner
-// ("yamabiko 312.25 (wire protocol 2; go1.27.5 linux/arm64; fec neon)");
-// the second word is the release.
-func TsubasaVersion() string {
-	raw := yam.Version()
-	parts := strings.Fields(raw)
-	if len(parts) >= 2 {
-		return parts[1]
-	}
-	return raw
-}
+// TsubasaVersion is the tunnel core's version.
+func TsubasaVersion() string { return yam.Version() }
 
 // PacketFlow is the system's adapter, as the VPN service holds it.
 type PacketFlow interface {
@@ -110,7 +99,17 @@ func StartTsubasa(config, stateDir string, flow PacketFlow) (out string, err err
 			err = fmt.Errorf("panic: %v\n%s", r, debug.Stack())
 		}
 	}()
-	return yam.StartTunnel(config, stateDir, flow)
+	// 313's mobile.PacketFlow also wants ChangeSettings; wrap so the
+	// gomobile-facing PacketFlow above (Swift) stays unchanged.
+	return yam.StartTunnel(config, stateDir, flowWithSettings{flow})
+}
+
+// flowWithSettings adds 313's ChangeSettings to a PacketFlow (see utun.go's
+// flowAdapter.ChangeSettings for why ignoring it is safe here).
+type flowWithSettings struct{ PacketFlow }
+
+func (f flowWithSettings) ChangeSettings(settings string) {
+	Trace("go: ChangeSettings ignored (no mesh / exit always set): " + settings)
 }
 
 // 当前活着的适配器设备：StartTsubasaFD 返回（隧道起来）后读包循环还要继续跑，
@@ -379,8 +378,9 @@ func TsubasaProbe(nodesJSON string) string {
 		Transport string `json:"transport"`
 		Obfs      bool   `json:"obfs"`
 		SNI       string `json:"sni"`
-		Look      string `json:"look"` // rc.3 / 300.04: "quic" (udp) 或 "tls" (tcp)
-		Via       string `json:"via"`  // 中转链密码
+		Look      string `json:"look"`  // rc.3 / 300.04: "quic" (udp) 或 "tls" (tcp)
+		Hello     string `json:"hello"` // 313: "browser" = 服务端已是 313
+		Via       string `json:"via"`   // 中转链密码
 	}
 	var list []node
 	if err := json.Unmarshal([]byte(nodesJSON), &list); err != nil {
@@ -402,13 +402,13 @@ func TsubasaProbe(nodesJSON string) string {
 			if transport == "" || transport == "auto" || transport == "tcp" {
 				transport = "udp"
 			}
+			// 313: 不再强制 ObfsPrefix="tls"（UDP 以 TLS 记录头开头是指纹）；
+			// 留空由核心按线路选，和核心自己的 /nodes 探测一致。
 			cfg := relay.Config{PSK: crypto.DerivePSK(n.Password), MaxWire: 1452, Obfs: n.Obfs, Transport: transport}
-			if n.Obfs {
-				cfg.ObfsPrefix = "tls"
-			}
 			if n.Look != "" {
-				// 和核心自己的 /nodes 探测一样：节点只从 look 的握手开 会话，混淆关掉
-				cfg.Look, cfg.LookName, cfg.Obfs = n.Look, n.SNI, false
+				// 和核心自己的 /nodes 探测一样：节点只从 look 的握手开会话，混淆关掉；
+				// hello=browser 时双钥匙（TwoKeys），与 nodes.go/control.go 一致。
+				cfg.Look, cfg.LookName, cfg.Obfs, cfg.TwoKeys = n.Look, n.SNI, false, n.Hello == "browser"
 			}
 			// via（中转链）核心自己的 /nodes 探测也不测：relay.Config 没有它的位置，
 			// 真正连接时它走的是另一条路（nodeBuild.Via）。这种节点测速会显示超时。

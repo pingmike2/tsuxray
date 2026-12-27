@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/procmatch"
+	"github.com/AFK-in-RL/tsubasa/procmatch"
 )
 
 // Bucket is where a flow should be sent.

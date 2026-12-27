@@ -14,24 +14,25 @@ import (
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
-	"github.com/AFK-in-RL/tsubasa/netcfg"
+	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/tun"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/netstack"
 )
 
 // The adapter mode where the adapter is the system's: a phone's VPN service owns it, hands the
 // application every packet that goes into it and takes back the packets for it, and is told once
 // which address, routes and resolvers it is to have. RunTunnel has the same tunnel, names,
 // streams and lanes as the command, over a device that is only read and written, with no call
-// that changes the system.
+// that changes the system. And the phone is one of its owner's machines as any other is
+// (meshnode.go), by what is in the directory "mesh" of the program's own.
 //
 // What differs for want of routes of its own:
 //
@@ -59,14 +60,70 @@ type TunnelSettings struct {
 	// and any address will do.
 	Address6 string `json:"address6,omitempty"`
 	Prefix6  int    `json:"prefix6,omitempty"`
+	// Inside, if there is any, is all that is to come into the adapter, the other machines of
+	// this one's owner and what is behind them: there is no exit for the rest, and the system
+	// is to leave that as it has it. DNS is then to be asked for what ends in one of Names,
+	// and nothing else.
+	Inside []string `json:"inside,omitempty"`
+	Names  []string `json:"names,omitempty"`
+}
+
+// given is what the system's adapter is to be given, as that changes.
+type given struct {
+	mu     sync.Mutex
+	all    TunnelSettings // with an exit
+	alone  TunnelSettings // without, but for the networks
+	nets   []netip.Prefix // of the other machines
+	exit   bool
+	last   TunnelSettings
+	change func(TunnelSettings) // nil until it has been given something
+}
+
+func (g *given) now() TunnelSettings {
+	if g.exit {
+		return g.all
+	}
+	s := g.alone
+	s.Inside = slices.Clone(s.Inside)
+	for _, p := range g.nets {
+		s.Inside = append(s.Inside, p.String())
+	}
+	return s
+}
+
+// set has do change it, and the system be told if that makes a difference.
+func (g *given) set(do func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	do()
+	if s := g.now(); g.change != nil && !reflect.DeepEqual(s, g.last) {
+		g.last = s
+		g.change(s)
+	}
+}
+
+// begin has first told what the system is given to begin with, and change of each that comes
+// after that, which may be nil.
+func (g *given) begin(first, change func(TunnelSettings)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.last, g.change = g.now(), change; change == nil {
+		g.change = func(TunnelSettings) {}
+	}
+	first(g.last)
 }
 
 // TunnelOptions is what the program that holds the adapter says of itself.
 type TunnelOptions struct {
 	// StateDir is a directory of the program's own where what the names
 	// desk's probes found, and the copies of the lists named by address,
-	// are kept between runs. Empty keeps nothing, and fetches no list.
+	// are kept between runs, and what this phone has of its owner's network.
+	// Empty keeps nothing, and fetches no list.
 	StateDir string
+	// Changed is called when the system's adapter is to be given something else than
+	// before: an exit was chosen where there was none, or none in its place, or without one
+	// the machines of the network are others.
+	Changed func(TunnelSettings)
 }
 
 // Tunnel is a running tunnel, as RunTunnel's ready is given it.
@@ -132,7 +189,8 @@ func parseRouteSplit(raw string) (string, error) {
 //
 // It is up once it has a session, or after exitGrace without one: the exit is
 // reached for as long as it takes, the tunnel says meanwhile which it waits
-// for, and another can be chosen (Tunnel.Control).
+// for, and another can be chosen (Tunnel.Control). With no exit (exits = []) it is up
+// at once, for the other machines of the network.
 //
 // It returns when ctx is done (nil) or when the tunnel cannot start or go on
 // (the reason). Messages go to the standard logger.
@@ -321,7 +379,10 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if tun6.IsValid() {
 		streams.own6 = tun6.Masked()
 	}
-	sys.routers = append(sys.routers, linkOnly{tunPrefix})
+	node := newMeshNode(ctx, doc, "", "", relay.Adapter{Addr: tunPrefix.Addr(), MTU: mtu, Write: toApps}, cfg)
+	var adapter given
+	node.ofSystem(opt.StateDir, func(nets []netip.Prefix) { adapter.set(func() { adapter.nets = nets }) })
+	sys.routers = append(sys.routers, node, linkOnly{tunPrefix})
 	streamEngine, err := netstack.New(uint32(mtu), streams, toApps)
 	if err != nil {
 		return fmt.Errorf("stream engine: %v", err)
@@ -343,14 +404,18 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	go func() { muxEnded <- mux.Run(ctx) }()
 
 	keepalive := doc.Dur("keepalive", 15*time.Second)
-	active := exitNames[0]
-	if haveNode {
+	active := strings.TrimSpace(doc.Str("active", ""))
+	switch {
+	case goesInside(active) || noExit(doc):
+	case haveNode:
 		active = activeNode.Name
+	default:
+		active = exitNames[0]
 	}
 	live := newMovingTunnel(ctx, mux, movingParts{
 		doc: doc, cfg: cfg, nodes: nodes, haveNode: haveNode, active: active,
-		exitNames: exitNames, addrs: addrs, pinned: servers, keepalive: keepalive,
-		hosts: func() *netcfg.HostRoutes { return nil }, systemAdapter: true, known: known,
+		exitNames: exitNames, addrs: addrs, keepalive: keepalive,
+		systemAdapter: true, known: known,
 	})
 	defer func() { // an exit is told that this client goes, and the system may end the program as soon as this returns
 		stop()
@@ -358,6 +423,11 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	}()
 	cache.from(live.exits)
 	streams.setOpener(live)
+	control := newControl(live, live.names, "", nil, outside, desk, stop)
+	node.keeper = keeps(control)
+	node.start()
+	defer node.stop()
+	live.goOutBy(node)
 	if len(lanes) > 0 || desk != nil { // without lanes, a list may still name networks to refuse
 		_, routing, _ := laneRoutingOf(doc, desk) // validated by prepare
 		if desk != nil {
@@ -402,25 +472,48 @@ func RunTunnel(ctx context.Context, config []byte, dev relay.PacketIO, opt Tunne
 	if split == splitSystem {
 		settings.Outside = append(settings.Outside, direct...)
 	}
+	alone := TunnelSettings{Address: settings.Address, Prefix: settings.Prefix, MTU: mtu, DNS: []string{}, Outside: []string{},
+		Inside: []string{tunPrefix.Masked().String()}}
+	if node.asked.IsValid() && desk != nil {
+		alone.DNS, alone.Names = append(alone.DNS, node.asked.String()), []string{insideSuffix}
+	}
+	adapter.set(func() { adapter.all, adapter.alone, adapter.exit = settings, alone, active != "" })
 	up := make(chan struct{})
 	go func() {
-		if _, err := live.await(); err == nil {
-			close(up)
+		for first := true; ; first = false {
+			if _, err := live.await(); err != nil {
+				return
+			}
+			if first {
+				close(up)
+			}
+			adapter.set(func() { adapter.exit = true })
+			if live.left(ctx) != nil {
+				return
+			}
+			adapter.set(func() { adapter.exit = false })
 		}
 	}()
-	select {
-	case <-up:
-	case <-time.After(exitGrace):
-		name, _, _ := live.Waiting()
-		log.Printf("yamabiko: %q has not answered yet: the tunnel is up, and nothing goes through it until an exit does", name)
-	case <-ctx.Done():
-		return nil
+	if active == "" {
+		log.Printf("yamabiko: the system's adapter: %s/%d mtu %d, for the other machines of the network and nothing else until an exit is chosen",
+			alone.Address, alone.Prefix, alone.MTU)
+	} else {
+		select {
+		case <-up:
+		case <-time.After(exitGrace):
+			name, _, _ := live.Waiting()
+			log.Printf("yamabiko: %q has not answered yet: the tunnel is up, and nothing goes through it until an exit does", name)
+		case <-ctx.Done():
+			return nil
+		}
+		log.Printf("yamabiko: the system's adapter: %s/%d mtu %d, %d networks to keep outside (route.split = %q), resolvers %v",
+			settings.Address, settings.Prefix, settings.MTU, len(settings.Outside), split, settings.DNS)
 	}
-	log.Printf("yamabiko: the system's adapter: %s/%d mtu %d, %d networks to keep outside (route.split = %q), resolvers %v",
-		settings.Address, settings.Prefix, settings.MTU, len(settings.Outside), split, settings.DNS)
-	if ready != nil {
-		ready(settings, &Tunnel{ctx: ctx, control: newControl(live, live.names, "", nil, outside, desk, stop)})
-	}
+	adapter.begin(func(s TunnelSettings) {
+		if ready != nil {
+			ready(s, &Tunnel{ctx: ctx, control: control})
+		}
+	}, opt.Changed)
 
 	select {
 	case <-ctx.Done():

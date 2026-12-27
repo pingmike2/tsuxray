@@ -1089,8 +1089,9 @@ final class TunnelManager: ObservableObject {
                 "password": node.password,
                 "transport": node.transport == "tcp" ? "tcp" : "udp",
                 "obfs": node.obfs,
-                "sni": node.sni,
+                "sni": node.effectiveSNI,
                 "look": node.look,
+                "hello": node.params["hello"] ?? "",
                 "via": node.via,
             ])
         }

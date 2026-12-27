@@ -207,7 +207,7 @@ enum MirrorStore {
         // messages/reads/writes 是易变计数，不算内容变化：App 每问一次
         // 消息计数就变，算进去的话前台轮询期间快照照样每次巡检都写。
         if let reply = m.reply {
-            feed(reply.id); feed(reply.ok ? "1" : "0"); feed(reply.text)
+            feed(reply.id); feed(reply.ok ? "1" : "0"); feed(reply.text); feed(reply.body ?? "")
         }
         return h
     }
@@ -260,10 +260,9 @@ struct Command: Codable {
     var op: String
     var exit: String        // 目标节点在核心里的名字
     var lane: String?       // op == lane 时：分组对应的 lane 名
-    // op == control：问核心控制面（/status 等），op 是 control 时才有
-    var method: String?
-    var target: String?
-    var body: String?
+    var method: String? = nil     // op == control 时：GET/POST
+    var target: String? = nil     // op == control 时：/names 等
+    var body: String? = nil       // op == control 时
 }
 
 enum CommandStore {
@@ -304,6 +303,6 @@ struct CommandReply: Codable {
     var id: String
     var ok: Bool
     var text: String
-    var status: Int?        // control 回执：控制面的 HTTP 状态
-    var body: String?       // control 回执：控制面的回答
+    var status: Int? = nil        // op == control 回执
+    var body: String? = nil
 }

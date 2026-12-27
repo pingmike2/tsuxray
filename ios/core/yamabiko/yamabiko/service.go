@@ -11,9 +11,9 @@ import (
 )
 
 // serviceRun is what a run knows of being a service of the system, which it
-// can be on Windows (service_windows.go).
+// can be on Windows and on a Mac (service_windows.go, service_darwin.go).
 var serviceRun struct {
-	user string      // the SID of the user it is for; "": it is no service
+	user string      // the user it is for, by the SID or the uid; "": it is no service
 	auto atomic.Bool // it starts with the system
 }
 

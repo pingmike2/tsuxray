@@ -21,8 +21,11 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/link"
+	"github.com/AFK-in-RL/tsubasa/logs"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
+	"net/netip"
+	"path/filepath"
 )
 
 type fakeControlTransport struct {
@@ -282,6 +285,63 @@ func TestControlNodesUsesGlobalPassword(t *testing.T) {
 	}
 }
 
+// One packet that a path held up is not how far an exit is.
+func TestControlNodesSaysTheLeastOfThree(t *testing.T) {
+	t.Setenv("TSUBASA_PASSWORD", "")
+	server, err := relay.ListenUDP("127.0.0.1:0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	go relay.NewServer(server, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, relay.Config{PSK: crypto.DerivePSK("pw"), MaxWire: 1452, Policy: sizing.Auto}).Run(t.Context())
+	front, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer front.Close()
+	var asked atomic.Int32
+	go func() { // the path: every other one that asks has its answers held up
+		to := map[netip.AddrPort]net.Conn{}
+		for b := make([]byte, 2048); ; {
+			n, from, err := front.ReadFromUDPAddrPort(b)
+			if err != nil {
+				return
+			}
+			c := to[from]
+			if c == nil {
+				if c, err = net.Dial("udp", server.LocalAddr().String()); err != nil {
+					return
+				}
+				defer c.Close()
+				to[from] = c
+				held := time.Duration(asked.Add(1)%2) * 300 * time.Millisecond
+				go func() {
+					for b := make([]byte, 2048); ; {
+						n, err := c.Read(b)
+						if err != nil {
+							return
+						}
+						time.Sleep(held)
+						_, _ = front.WriteToUDPAddrPort(b[:n], from)
+					}
+				}()
+			}
+			_, _ = c.Write(b[:n])
+		}
+	}()
+	cfgPath := filepath.Join(t.TempDir(), "yamabiko.toml")
+	if err := os.WriteFile(cfgPath, []byte("nodes = [\"tsubasa://pw@"+front.LocalAddr().String()+"#Far\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w, r := httptest.NewRecorder(), httptest.NewRequest("GET", "http://127.0.0.1/nodes", nil)
+	r.RemoteAddr = "127.0.0.1:1"
+	newControl(&fakeControlTransport{}, []string{"a"}, cfgPath, nil, nil, nil, nil).ServeHTTP(w, r)
+	var nodes []nodeStat
+	if err := json.Unmarshal(w.Body.Bytes(), &nodes); err != nil || len(nodes) != 1 || !nodes[0].OK || nodes[0].RTTms >= 250 || asked.Load() != 3 {
+		t.Fatalf("%s, asked %d times: %v", w.Body, asked.Load(), err)
+	}
+}
+
 func freeTCPAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -404,48 +464,6 @@ func TestControlNodesChecksPlainExits(t *testing.T) {
 	}
 }
 
-func TestLogRingKeepsTheLastLinesNumbered(t *testing.T) {
-	r := newLogRing(3)
-	fmt.Fprint(r, "one\ntwo\r\nthr")
-	if lines, last := r.After(0); last != 2 || len(lines) != 2 || lines[0] != (logLine{1, "one"}) || lines[1] != (logLine{2, "two"}) {
-		t.Fatalf("after two lines and a part: %v, last %d", lines, last)
-	}
-	fmt.Fprint(r, "ee\nfour\nfive\n")
-	lines, last := r.After(0)
-	want := []logLine{{3, "three"}, {4, "four"}, {5, "five"}}
-	if last != 5 || len(lines) != 3 || lines[0] != want[0] || lines[1] != want[1] || lines[2] != want[2] {
-		t.Fatalf("the last three of five: %v, last %d", lines, last)
-	}
-	// Reading on from a line gives what came after it, and nothing when it is
-	// the newest.
-	if lines, _ := r.After(4); len(lines) != 1 || lines[0] != want[2] {
-		t.Fatalf("after 4: %v", lines)
-	}
-	if lines, last := r.After(5); len(lines) != 0 || lines == nil || last != 5 {
-		t.Fatalf("after the newest: %v (nil %v), last %d", lines, lines == nil, last)
-	}
-	// A number from another run, beyond anything here, gets everything.
-	if lines, _ := r.After(6); len(lines) != 3 {
-		t.Fatalf("after a number this run never gave: %d lines, want 3", len(lines))
-	}
-}
-
-func TestLogRingCutsAnEndlessLine(t *testing.T) {
-	r := newLogRing(4)
-	chunk := strings.Repeat("x", 1000)
-	for i := 0; i < 10; i++ {
-		fmt.Fprint(r, chunk) // never a newline: must not grow without bound
-	}
-	if len(r.part) != maxLogLine {
-		t.Fatalf("an unfinished line holds %d bytes, want %d", len(r.part), maxLogLine)
-	}
-	fmt.Fprint(r, "tail\nnext\n")
-	lines, _ := r.After(0)
-	if len(lines) != 2 || len(lines[0].Text) != maxLogLine || lines[1].Text != "next" {
-		t.Fatalf("lines %d, first %d bytes, second %q", len(lines), len(lines[0].Text), lines[len(lines)-1].Text)
-	}
-}
-
 func TestControlLogs(t *testing.T) {
 	addr := freeTCPAddr(t)
 	stop, _, err := runControl(addr, &fakeControlTransport{}, []string{"a"}, "", nil, nil, nil, nil)
@@ -456,12 +474,12 @@ func TestControlLogs(t *testing.T) {
 	_, before := coreLog.After(0)
 	fmt.Fprintf(coreLog, "first of the test\nsecond of the test\n")
 	get := func(q string) (int, struct {
-		Last  uint64    `json:"last"`
-		Lines []logLine `json:"lines"`
+		Last  uint64      `json:"last"`
+		Lines []logs.Line `json:"lines"`
 	}) {
 		var out struct {
-			Last  uint64    `json:"last"`
-			Lines []logLine `json:"lines"`
+			Last  uint64      `json:"last"`
+			Lines []logs.Line `json:"lines"`
 		}
 		resp, err := (&http.Client{Timeout: time.Second}).Get("http://" + addr + "/logs" + q)
 		if err != nil {
@@ -477,7 +495,7 @@ func TestControlLogs(t *testing.T) {
 	}
 	code, got := get(fmt.Sprintf("?after=%d", before))
 	if code != http.StatusOK || got.Last != before+2 || len(got.Lines) != 2 ||
-		got.Lines[0].Text != "first of the test" || got.Lines[1] != (logLine{before + 2, "second of the test"}) {
+		got.Lines[0].Text != "first of the test" || got.Lines[1] != (logs.Line{N: before + 2, Text: "second of the test"}) {
 		t.Fatalf("GET /logs after %d: %d %+v", before, code, got)
 	}
 	if code, got := get(fmt.Sprintf("?after=%d", before+1)); code != http.StatusOK || len(got.Lines) != 1 {

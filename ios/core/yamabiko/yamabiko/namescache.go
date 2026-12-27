@@ -196,8 +196,11 @@ func startExits(d *conf.Doc, exits []string) string {
 	at := map[string]string{}
 	maps.Copy(at, lanes)
 	if nodes, err := nodesFromDoc(d); err == nil && len(nodes) > 0 {
-		n, _ := pickNode(nodes, d.Str("active", ""))
+		n, _ := pickNode(nodes, configActive(d))
 		exits = []string{n.Name}
+	}
+	if start := strings.TrimSpace(d.Str("active", "")); goesInside(start) {
+		exits = []string{start}
 	}
 	if len(exits) > 0 {
 		at[defaultLane] = exits[0]

@@ -18,51 +18,63 @@ import (
 	"github.com/AFK-in-RL/tsubasa/subscribe"
 )
 
-// firstConfig writes the configuration of a first start to path, from what
-// was pasted: the links of servers, or the address of a subscription. home is
-// the country whose networks stay outside the tunnel. A file that is there
-// stays as it is.
+// firstConfig writes the configuration of a first start to path (FirstConfig). A file
+// that is there stays as it is.
 func firstConfig(ctx context.Context, path, pasted, home string) error {
 	if _, err := os.Lstat(path); err == nil {
 		return fmt.Errorf("%s is there already", path)
 	}
-	d, err := conf.Parse(nil)
+	text, err := FirstConfig(ctx, pasted, home, serviceControl)
 	if err != nil {
 		return err
+	}
+	return conf.Replace(path, []byte(text), 0o600)
+}
+
+// FirstConfig is the configuration of a first start, from what was pasted: the links of
+// servers, or the address of a subscription; or nothing, for a machine that is to have
+// no exit. home is the country whose networks stay outside the tunnel, and control what
+// the control plane listens at, "" for nothing.
+func FirstConfig(ctx context.Context, pasted, home, control string) (string, error) {
+	d, err := conf.Parse(nil)
+	if err != nil {
+		return "", err
 	}
 	pasted = strings.TrimSpace(pasted)
 	var nodes []subscribe.Node
 	var f cfgFields
 	if strings.HasPrefix(pasted, "https://") || strings.HasPrefix(pasted, "http://") {
 		if nodes, err = subscribe.Fetch(ctx, pasted); err != nil {
-			return err
+			return "", err
 		}
 		f, _ = applySubscription(d, pasted, nodes, time.Now())
-	} else {
+	} else if f = fieldsFromDoc(d); pasted != "" {
 		if nodes, err = subscribe.ParseSubscription([]byte(pasted)); err != nil {
-			if !strings.Contains(pasted, "tsubasa://") {
-				return errors.New("this is neither a server's link (tsubasa://…) nor the address of a subscription (https://…)")
+			if strings.HasPrefix(pasted, "tsubasa-") {
+				return "", errors.New("an invitation is taken by a yamabiko that runs: begin without it, then give it to the panel, or to POST /mesh/join")
 			}
-			return err
+			if !strings.Contains(pasted, "tsubasa://") {
+				return "", errors.New("this is neither a server's link (tsubasa://…) nor the address of a subscription (https://…)")
+			}
+			return "", err
 		}
-		f = fieldsFromDoc(d)
 		for _, n := range nodes {
 			f.Nodes = append(f.Nodes, n.URI())
 		}
 	}
 	f.TunAddr = firstTunAddr(nodes)
 	f.Domestic = strings.ToLower(strings.TrimSpace(home))
-	f.Control = serviceControl
+	f.Control = control
 	f.FECEnabled, f.FECTarget = true, 0.001
 	text := composeTOML(f, "")
 	made, err := conf.Parse([]byte(text))
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, err := prepare(made, false); err != nil {
-		return err
+		return "", err
 	}
-	return writeFileAtomic(path, []byte(text), 0o600)
+	return text, nil
 }
 
 // firstTunAddr is the address in the tunnel: what a link says its holder has

@@ -55,13 +55,13 @@ func pskFor(password string) []byte {
 // nodesFromDoc parses the optional `nodes` list (tsubasa:// URIs) into specs.
 func nodesFromDoc(d *conf.Doc) ([]subscribe.Node, error) {
 	var out []subscribe.Node
-	for _, uri := range d.Strs("nodes") {
+	for i, uri := range d.Strs("nodes") {
 		if strings.TrimSpace(uri) == "" {
 			continue
 		}
 		n, err := subscribe.ParseURI(uri)
 		if err != nil {
-			return nil, fmt.Errorf("node %q: %w", uri, err)
+			return nil, fmt.Errorf("node %d: %w", i+1, err)
 		}
 		out = append(out, n)
 		if len(out) > maxConfiguredNodes {
@@ -143,6 +143,23 @@ func applyNode(base relay.Config, n subscribe.Node, globalPSK []byte) nodeBuild 
 	return nb
 }
 
+// twoKeys is the one semantics for hello=browser, shared by connecting
+// (shapeNode) and probing (probeConfig): the browser-style hello only
+// exists inside a look handshake, so without a look it must not claim
+// the server takes one. TsuXray local patch (build70).
+func twoKeys(n subscribe.Node) bool { return n.Look != "" && n.Hello == "browser" }
+
+// probeConfig is the relay config a node probe (GET /nodes) handshakes
+// with: the same look/hello shape as a real connection (shapeNode), so a
+// node that connects with a browser hello is probed with one too.
+func probeConfig(n subscribe.Node, password string) relay.Config {
+	cfg := relay.Config{PSK: pskFor(password), MaxWire: 1452, Obfs: n.Obfs, Control: probeControl, Hellos: &hellos}
+	if n.Look != "" { // the node takes sessions from the look's handshake alone
+		cfg.Look, cfg.LookName, cfg.Obfs, cfg.TwoKeys = n.Look, n.SNI, false, twoKeys(n)
+	}
+	return cfg
+}
+
 // shapeNode is applyNode with the key already in hand: validating a config
 // checks every node's shape and must not pay for every node's key.
 func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
@@ -151,12 +168,9 @@ func shapeNode(base relay.Config, n subscribe.Node, psk []byte) nodeBuild {
 		cfg.OnReport = cardOf(n.Name)
 	}
 	cfg.PSK = psk
-	cfg.Obfs = n.Obfs
-	if n.ObfsPrefix != "" {
-		cfg.ObfsPrefix = n.ObfsPrefix
-	}
+	cfg.Obfs, cfg.ObfsPrefix = n.Obfs, "" // a link says that it is on, and the wire how it begins
 	// The look is the node's too: one node may have it and the next not.
-	cfg.Look, cfg.LookName = n.Look, ""
+	cfg.Look, cfg.LookName, cfg.TwoKeys = n.Look, "", twoKeys(n)
 	if n.Look != "" {
 		cfg.LookName, cfg.Obfs = n.SNI, false // in the obfuscation's place
 	}
@@ -278,8 +292,9 @@ func applySubscription(d *conf.Doc, url string, fetched []subscribe.Node, now ti
 }
 
 // startOnNode records name as the node yamabiko starts on, for POST /switch
-// with a node that the running yamabiko cannot move to. The caller holds the
-// config lock. On failure code is the HTTP status that says why.
+// with a node that the running yamabiko cannot move to; "" is for no exit, where the
+// config names none. The caller holds the config lock. On failure code is the HTTP status
+// that says why.
 func startOnNode(cfgPath, name string) (note string, code int, err error) {
 	d, err := conf.ParseFile(cfgPath)
 	if err != nil {
@@ -289,13 +304,13 @@ func startOnNode(cfgPath, name string) (note string, code int, err error) {
 	if err != nil {
 		return "", http.StatusInternalServerError, err
 	}
-	found := false
+	found := goesInside(name) || name == "" && noExit(d)
 	for _, n := range nodes {
 		if n.Name == name {
 			found = true
 		}
 	}
-	if !found || name == "" {
+	if !found {
 		return "", http.StatusBadRequest, fmt.Errorf("unknown exit %s", name)
 	}
 	f := fieldsFromDoc(d)
@@ -308,7 +323,7 @@ func startOnNode(cfgPath, name string) (note string, code int, err error) {
 	if err != nil {
 		return "", http.StatusInternalServerError, fmt.Errorf("composed config invalid: %w", err)
 	}
-	if err := writeFileAtomic(cfgPath, []byte(toml), 0o600); err != nil {
+	if err := conf.Replace(cfgPath, []byte(toml), 0o600); err != nil {
 		return "", http.StatusInternalServerError, err
 	}
 	return fmt.Sprintf("yamabiko starts on %q the next time it starts", name), http.StatusAccepted, nil

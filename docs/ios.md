@@ -5,28 +5,45 @@ CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未�
 
 下载：Releases 里的 `ios-v0.4.1` → `TsuXray.ipa`。
 
-当前版本 **0.4.1 / build 19**，隧道核心跟上上游 **tsubasa / yamabiko 312.25**，Xray 跟到 **26.12.22**
+当前版本 **0.4.3 / build 70**，隧道核心跟上上游 **yamabiko/tsubasa 313.05**（vendored 在 `ios/core/yamabiko` 与 `ios/core/tsubasa`，本地补丁见下），Xray 跟到 **26.12.22**
 （`github.com/xtls/libxray` `v1.261222.0`）。
 
-## 0.4.1 跟上游 312.25
+## 0.4.3 / build 70（313.05）
 
-- vendored 的 yamabiko 整体换到 v312.25，`github.com/AFK-in-RL/tsubasa` 升 `v1.312.25`。
-  官方数据：1Gbit/s+150ms+5% 丢包下 260→526 Mbit/s，每 GB 服务端 CPU 20.3→14.4s，
-  丢包线最慢的 100 个包 86/219/380ms→62ms，Windows 面板内存 30MB→1~3MB。
-- 行为变化：
-  - 伪装（`obfs` / `look`）变成客户端单方决定，服务端不用再写 `-obfs` / `-look`；
-    同一服务端可服务多种伪装。App 生成配置的办法不用改。
-  - `transport = "tcp"` / `"auto"` 删了，两者都按 `udp` 读；UDP 走不通要写 `faketcp-auto`。
-  - `fec.min` 默认 0（写 1 会白送字节）；我们本来就没写这个键。
-  - 节点探测 `relay.Probe` 不再收 transport / tls 配置，`tsubasa/streamconn` 包已删除，
-    core.go 的探测那一段跟着简化。
-- 和旧服务端兼容：官方说 312 的客户端照样能连 310 的服务端。
+- 核心 vendored 同步 313.05 并钉 commit：tsubasa `14fe23b`、yamabiko `ae31ce7`
+  （module `v1.313.5` 缺 socket-room 修复，不用）。313 与 310/312 同代互通，
+  服务端不升也能连；新特性（浏览器式 hello 双钥匙等）需两端都新。
+- 本地补丁全部回放：12 组在线规则（源仍 `ryty1/tsuxray`）、paths 上限 4 硬顶、
+  逐通道接力、60s 空闲回收到 1、假活跃替换、`cc=auto` 按丢包、lazy lanes、
+  `route.default-lane`、wake 计数。`netstack`/`procmatch` 随上游移到 tsubasa 树。
+- 313 适配：不再写 obfs `prefix="tls"`（UDP 以 TLS 记录头开头是指纹，留空按
+  线路选；旧链接 `obfs=tls` 只表示混淆开）；QUIC look 的 sni 若是
+  www.google.com / www.youtube.com / www.facebook.com，连接时自动换
+  www.fastly.com；链接 `hello=browser` 透传（服务端已 313 的标记）；
+  `streams.udp` 保持关（出口 ≤312.25 时 QUIC-on-stream 约 1/10 速，节点全升
+  313 后再考虑按节点开）。
+- 上游 pingmike2 已吸收 PR #8（build 20、规则自托管、去 vendor），本树不整体
+  rebase（会丢本地补丁与 ryty1 规则源）；其 Command/CommandReply 字段修复
+  本树已有，核对无缺。
+- 未真机验证（IPA 由用户跑 build-ipa.sh 后测）。
+
+## 0.4.1 / build 26（312.25）
+
+- yamabiko 与 tsubasa 整树 vendor 到 312.25：312 没有 TCP 通道，`transport=tcp/auto`
+  按上游映射走 udp；上游 idle 已重构（Alarm 驱动 tend、rest/KeepOpen、FEC calm），
+  build25 的 ack/FEC 定时器与 idle path collapse 不再重复叠加。
+- 回放 build25 省电修复：智能巡检（事件驱动+退避、快照只写变化/40s 心跳）、kqueue
+  utun 读、probeIdle 15s、keepalive 60s、lazy lanes（30 分钟无流量拆 lane 客户端）、
+  IPv6 自动档=direct（按设置执行）、ReleaseMemory 只在足迹 >16MB、paths 上限 8、
+  扩展自愈 + On-Demand 流量唤醒、省电模式默认关。wake 计数在 `/status` 的 `wake`。
+- 本地补丁（vendored 树内标 `TsuXray local patch`）：tsubasa `link/paths.go`
+  probeIdle、`relay/tend.go`+`relay/wakestats.go` wake 计数、`version` 钉 312.25；
+  yamabiko `liveclient.go` lazy lanes、`control.go` wake、`tunnel.go` Tracef。
+  发 PR 前需说明或剥离。服务端仍按自己的间隔探活，入站唤醒只降一部分。
+- 电池/解锁唤醒未真机验证，不要当已修复。
 
 ## 0.4.0 加的优化
 
-- 设置里「拒绝 UDP/443」默认开：Xray 路径加一条 `network=udp, port=443 → block` 规则，
-  逼视频类 app 从 QUIC 回落 TCP（隧道里 UDP 走用户态栈、不走 streams 那套重传）。
-  yamabiko 适配器路径没有 block 动作，这个开关对 tsubasa 节点不生效。
 - `conn-window` 与 `paths` 上限按设备物理内存取档（≥6GB→6M/8 路，≥4GB→3M/4 路，否则 1M/2 路）。
 - 心跳里的 `ReleaseMemory` 改成足迹 > 16MB 才做，别长期白耗电。
 - 主页加「测速（下载 10 MB）」按钮和「丢包 x%：开 Copa 并重连」提示。
@@ -59,7 +76,7 @@ Xray 与 yamabiko 各自都是独立编译的 Go 运行时，libXray 的 README 
   上游 `configvalidate` 会报 unknown config key。iOS 这边改用上游认的写法：
   `[route] ipv6 / china-direct / rules`、`tcp-sni`，不写 `sni`、不写 `control`。
 - 配置里显式写 `mode = "adapter"`，免得 `socks-listen` 之类的残留键把适配器模式误判成代理模式。
-- 上游适配器模式里 `transport` 只认 `udp` / `tcp`（没有 `auto`）：节点是 `auto` 时写成 `udp`。
+- 312 适配器模式里 `transport` 认 `udp` / `faketcp` / `faketcp-auto`，`tcp`/`auto` 映射成 `udp`。
   （之前试过把 `auto` 折成 `faketcp-auto`，iOS 扩展没有原始 socket 权限，**全部节点连不上**，已回滚。）
 - 密码密钥派生（Argon2 要 64 MiB）在 App 进程做，`providerConfiguration["keys"]` 交给扩展；
   扩展里只调 `TsuxrayPrimeTsubasaKeys`。扩展内存上限约 50 MB，Go 运行时压到 32 MB。
@@ -90,7 +107,7 @@ Xray 与 yamabiko 各自都是独立编译的 Go 运行时，libXray 的 README 
 - `transport=auto` 在 iOS 单节点写法下仍被折叠成 `udp`。
 - yamabiko 适配器模式下 `IP-CIDR` 规则只能指 `direct`，`/switch` 对 cidr 需要重启；
   yamabiko 不支持 `geosite` / `geoip`；Xray 无热切。
-- 安卓那套「智能 DNS」「IPv6 改写 v4rewrite」「UDP443 拒绝」「分应用」、核心热替换、
+- 安卓那套「智能 DNS」「IPv6 改写 v4rewrite」「分应用」、核心热替换、
   WebDAV 备份，iOS 版没做（本地备份也没有）。
 - Xray 路的 DNS：设备侧解到 `1.1.1.1`，由 Xray 的 dns 段按 geosite 分国内/国外解析；
   IPv6 默认 block（设置里可改成允许）。

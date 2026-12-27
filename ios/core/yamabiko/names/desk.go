@@ -81,6 +81,13 @@ type Options struct {
 	// packets the desk must let through untouched.
 	Own    func(port uint16) bool
 	Routes HostRouter
+	// Hosts says whether a name is one of our own, and its addresses: the desk
+	// answers for it itself, whatever the rules say, and asks nobody.
+	Hosts func(name string) (addrs []netip.Addr, ok bool)
+	// HostsAt says whether a is an address at which the desk is asked because of
+	// those names alone. Another name asked for there is one the system would have
+	// asked the machine's own resolvers for: it goes direct.
+	HostsAt func(a netip.Addr) bool
 	// ServeStale keeps the answers that come through the tunnel and gives
 	// them again, until their TTL and for this long after, while a question
 	// renews them (cache.go). Zero keeps none.
@@ -451,6 +458,18 @@ func (d *Desk) RouteOutbound(pkt []byte) (forward bool) {
 	_, q, ok := parseQuery(u.Payload)
 	if !ok || q.Class != classIN {
 		return true
+	}
+	if d.opt.Hosts != nil {
+		if addrs, ok := d.opt.Hosts(q.Name); ok {
+			d.count(func(s *Stats) { s.Questions++ })
+			d.answer(u, hostReply(u.Payload, q, addrs))
+			return false
+		}
+	}
+	if d.opt.HostsAt != nil && d.opt.HostsAt(u.Dst.Addr()) {
+		d.count(func(s *Stats) { s.Questions++; s.Direct++ })
+		d.resolve(u, q, Direct, "", false)
+		return false
 	}
 	now := d.opt.Now()
 	if q.Type == typeAAAA && d.opt.Refuse6 {

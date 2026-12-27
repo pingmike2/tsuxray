@@ -4,15 +4,17 @@ package yamabiko
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"net/netip"
 	"runtime"
+	"strconv"
 	"syscall"
 
 	"github.com/AFK-in-RL/tsubasa/netcfg"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/netstack"
+	"github.com/AFK-in-RL/tsubasa/netstack"
 )
 
 // The wire and the tunnel.
@@ -25,7 +27,7 @@ import (
 // after silence, the further paths of a session.
 //
 // Two things keep those outside. The split routes hold a route for every
-// server by the physical gateway (netcfg.SetupSplitRoutes); and, on Windows,
+// server by the physical gateway (netcfg.Routes); and, on Windows,
 // each socket is bound to the interface the system would send by if the
 // adapter were not there (wireControl), so that the wire does not depend on
 // those routes having taken. wireOutside checks the result before a move.
@@ -35,11 +37,11 @@ import (
 // binds each to the way out that leaves the adapter aside; elsewhere it is
 // nil, and the routes decide.
 func wireControl(tunName string) func(network, address string, c syscall.RawConn) error {
-	if netstack.BindControl(1, "") == nil {
-		return nil // no binding on this system
+	if runtime.GOOS != "windows" {
+		return nil // but for the wires to the machines of the network, where IPv6 has no route of its own (meshNode.keepOutside)
 	}
 	if netcfg.InterfaceOutside(tunName, "192.0.2.1") == 0 && netcfg.InterfaceOutside(tunName, "2001:db8::1") == 0 {
-		return nil // this system does not say which way is out (only Windows does, for now)
+		return nil // the system does not say which way is out
 	}
 	return func(network, address string, c syscall.RawConn) error {
 		idx := netcfg.InterfaceOutside(tunName, address)
@@ -50,17 +52,31 @@ func wireControl(tunName string) func(network, address string, c syscall.RawConn
 	}
 }
 
+// besideTunnel opens sockets that leave beside the tunnel whatever the routes
+// say: bound to the interface that the machine goes out by at the time (out),
+// where a system can bind them.
+func besideTunnel(out func() (iface, gateway string)) netstack.Dialer {
+	return &net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
+		iface, _ := out()
+		index, _ := strconv.Atoi(iface) // Windows goes by it, Linux by the name
+		switch bind := netstack.BindControl(index, iface); {
+		case bind == nil:
+			return nil
+		case iface == "":
+			return errors.New("yamabiko: this machine has no way out beside the tunnel")
+		default:
+			return bind(network, address, c)
+		}
+	}}
+}
+
 // waitForNetwork waits until this machine has a way out beside the adapter:
-// a service is started with the system, before there is one. Where the system
-// does not say (only Windows does, for now) it returns at once.
+// a service is started with the system, before there is one.
 func waitForNetwork(ctx context.Context, tunName string) error {
-	if runtime.GOOS != "windows" {
-		return nil
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	changes := netcfg.Changes(ctx)
-	for said := false; netcfg.InterfaceOutside(tunName, "192.0.2.1") == 0 && netcfg.InterfaceOutside(tunName, "2001:db8::1") == 0; said = true {
+	for said := false; !online(tunName); said = true {
 		if !said {
 			log.Print("yamabiko: this machine has no way out yet; waiting for the network")
 		}
@@ -71,6 +87,14 @@ func waitForNetwork(ctx context.Context, tunName string) error {
 		}
 	}
 	return nil
+}
+
+// online is whether this machine has a default route, for IPv4 or for IPv6,
+// while the adapter tunName has none yet.
+func online(tunName string) bool {
+	_, _, err := netcfg.DefaultRoute()
+	_, six := netcfg.IPv6WayOut(tunName)
+	return err == nil || six
 }
 
 // probeControl is wireControl in a run that has the adapter, and nil in one
@@ -97,27 +121,10 @@ func wireOutside(control func(network, address string, c syscall.RawConn) error,
 	if !ok {
 		return nil
 	}
-	if onInterface(tunName, local.Unmap().WithZone("")) {
+	if netcfg.HasAddr(tunName, local) {
 		return fmt.Errorf("the way to %v leads into the tunnel itself (a socket to it leaves from %v, an address of %s): the route that keeps it outside is not in effect", server, local.Unmap(), tunName)
 	}
 	return nil
-}
-
-// onInterface reports whether a is one of the addresses of the interface name.
-func onInterface(name string, a netip.Addr) bool {
-	ifc, err := net.InterfaceByName(name)
-	if err != nil {
-		return false
-	}
-	addrs, _ := ifc.Addrs()
-	for _, x := range addrs {
-		if n, ok := x.(*net.IPNet); ok {
-			if ip, ok := netip.AddrFromSlice(n.IP); ok && ip.Unmap() == a {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // logWirePath says, once the split routes are up, which way a new socket to

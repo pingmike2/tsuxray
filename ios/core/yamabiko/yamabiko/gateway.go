@@ -15,7 +15,9 @@ import (
 // machine for its gateway (and, best, for its DNS server) has its traffic
 // carried as this machine's own -- into the tunnel, or out directly for
 // what is routed so -- and its DNS, to whatever server it was sent, answered
-// by way of the names desk. Linux only (iptables).
+// by way of the names desk. Linux only (iptables). They are carried by IPv4:
+// IPv6 that another router gives them, by which they would go out beside this
+// machine, is kept from them as it is from this machine itself (route.ipv6).
 //
 //	[gateway]
 //	enabled = true
@@ -36,5 +38,9 @@ func setupLANGateway(doc *conf.Doc, tunName, tunAddr string) (func(), error) {
 		return nil, err
 	}
 	log.Printf("yamabiko: gateway for %v: devices that use this machine as their gateway go the way its own traffic goes; their DNS goes to %v, through the names desk", lans, dns)
-	return undo, nil
+	if ipv6, _ := parseRouteIPv6(doc.Str("route.ipv6", "")); ipv6 == routeIPv6Direct {
+		return undo, nil
+	}
+	end := netcfg.OnlyLANGateway(lans, tunSubnet.Addr())
+	return func() { end(); undo() }, nil
 }

@@ -173,6 +173,16 @@ type flowAdapter struct{ d *utunDevice }
 
 func (a flowAdapter) WritePacket(pkt []byte) { _ = a.d.WritePacket(pkt) }
 
+// ChangeSettings is 313's PacketFlow addition: the core asks for the adapter
+// settings to be replaced (exit chosen where there was none, or mesh peers
+// changed). This app always starts with an exit and writes no [mesh] config,
+// so it should never fire; log it instead of silently pretending, so a trace
+// shows it if a future config enables mesh (then Swift must apply it via
+// setTunnelNetworkSettings).
+func (a flowAdapter) ChangeSettings(settings string) {
+	Trace("go: ChangeSettings ignored (no mesh / exit always set): " + settings)
+}
+
 // hold keeps the descriptor alive for the life of the process: the tunnel
 // owns it now, and the Go runtime should not be given it to close.
 var _ = os.Stderr

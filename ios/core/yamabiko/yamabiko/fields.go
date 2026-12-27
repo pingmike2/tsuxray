@@ -131,6 +131,8 @@ type cfgFields struct {
 	// [gateway]: absent stays absent.
 	GatewayEnabled *bool    `json:"gateway_enabled,omitempty"`
 	GatewayLAN     []string `json:"gateway_lan,omitempty"`
+	MeshDir        string   `json:"mesh_dir,omitempty"`
+	MeshFind       *bool    `json:"mesh_find,omitempty"`
 	// The subscription the nodes were last fetched from: its address, when
 	// (RFC 3339, UTC), and the nodes it gave then. Those are what the next
 	// update replaces; nodes added by hand are not among them and stay.
@@ -197,7 +199,7 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		FECHARQ:        d.Bool("fec.harq", true),
 		CCEnabled:      d.Bool("cc.enabled", false),
 		ObfsEnabled:    d.Bool("obfs.enabled", false),
-		ObfsPrefix:     d.Str("obfs.prefix", "none"),
+		ObfsPrefix:     d.Str("obfs.prefix", ""),
 		Look:           lookField(d),
 		LookName:       strings.TrimSpace(d.Str("look-name", "")),
 		Domestic:       home,
@@ -233,6 +235,8 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 		SocksNoKey:     strsField(d, "socks.no-key"),
 		GatewayEnabled: boolField(d, "gateway.enabled"),
 		GatewayLAN:     strsField(d, "gateway.lan"),
+		MeshDir:        d.Str("mesh.dir", ""),
+		MeshFind:       boolField(d, "mesh.find"),
 		SubURL:         d.Str("subscription.url", ""),
 		SubUpdated:     d.Str("subscription.updated", ""),
 		SubNodes:       d.Strs("subscription.nodes"),
@@ -330,6 +334,20 @@ func dnsField(d *conf.Doc) []string {
 	return append([]string{}, defaultDNS...)
 }
 
+// editFields changes the configuration by its fields. The caller holds the config
+// lock.
+func editFields(cfgPath string, change func(*cfgFields) error) error {
+	d, err := conf.ParseFile(cfgPath)
+	if err != nil {
+		return err
+	}
+	f := fieldsFromDoc(d)
+	if err := change(&f); err != nil {
+		return err
+	}
+	return writeCheckedConfig(cfgPath, composeTOML(f, d.Str("password", "")))
+}
+
 // composeTOML renders the field set as a yamabiko.toml. password (read from the
 // existing file) is re-emitted so editing via the form never drops it.
 func composeTOML(f cfgFields, password string) string {
@@ -351,7 +369,7 @@ func composeTOML(f cfgFields, password string) string {
 	if len(f.Exits) > 0 {
 		fmt.Fprintf(&b, "exits  = %s\n", arr(f.Exits))
 	}
-	if len(f.Nodes) > 0 {
+	if len(f.Nodes) > 0 || len(f.Exits) == 0 { // an empty list says that there is to be no exit
 		fmt.Fprintf(&b, "nodes  = %s\n", arr(f.Nodes))
 	}
 	if f.Active != "" {
@@ -428,7 +446,10 @@ func composeTOML(f cfgFields, password string) string {
 	}
 	fmt.Fprintf(&b, "harq = %v\n", f.FECHARQ) // on unless turned off, so an off must be written out
 	fmt.Fprintf(&b, "\n[cc]\nenabled = %v\n", f.CCEnabled)
-	fmt.Fprintf(&b, "\n[obfs]\nenabled = %v\nprefix = %s\n", f.ObfsEnabled, q(f.ObfsPrefix))
+	fmt.Fprintf(&b, "\n[obfs]\nenabled = %v\n", f.ObfsEnabled)
+	if f.ObfsPrefix != "" { // unset it goes by the wire
+		fmt.Fprintf(&b, "prefix = %s\n", q(f.ObfsPrefix))
+	}
 	fmt.Fprintf(&b, "\n[route]\n")
 	if home := strings.ToLower(strings.TrimSpace(f.Domestic)); home != "" { // left out, it is the default
 		fmt.Fprintf(&b, "domestic = %s\n", q(home))
@@ -510,6 +531,15 @@ func composeTOML(f cfgFields, password string) string {
 		if f.GatewayLAN != nil {
 			fmt.Fprintf(&b, "lan = %s\n", arr(f.GatewayLAN))
 		}
+	}
+	if f.MeshDir != "" || f.MeshFind != nil {
+		b.WriteString("\n[mesh]\n")
+	}
+	if f.MeshFind != nil {
+		fmt.Fprintf(&b, "find = %v\n", *f.MeshFind)
+	}
+	if f.MeshDir != "" {
+		fmt.Fprintf(&b, "dir = %s\n", q(f.MeshDir))
 	}
 	if len(f.Lanes) > 0 {
 		b.WriteString("\n[lanes]\n")

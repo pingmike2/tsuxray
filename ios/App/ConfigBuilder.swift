@@ -110,10 +110,19 @@ enum ConfigBuilder {
     }
 
     /// 端口跳跃间隔与上行限速：配置顶层键，不在节点 URI 里。
+    /// 313 parser 实测：hop 不是 duration、max-rate 不是「数字+k/M/G」时
+    /// 整份配置被拒、隧道起不来。链接导入/手填的无效值直接丢弃（同
+    /// fecTarget 的处理），不要拖垮整份配置。
     static func hopAndRateLines(_ node: Node) -> String {
         var out = ""
-        if !node.hop.isEmpty { out += "hop = \"\(tomlEscape(node.hop))\"\n" }
-        if !node.maxRate.isEmpty { out += "max-rate = \"\(tomlEscape(node.maxRate))\"\n" }
+        let hop = node.hop.trimmingCharacters(in: .whitespaces)
+        if hop.range(of: #"^[0-9]+(\.[0-9]+)?(ms|s|m|h)$"#, options: .regularExpression) != nil || hop == "0" {
+            out += "hop = \"\(hop)\"\n"
+        }
+        let rate = node.maxRate.trimmingCharacters(in: .whitespaces)
+        if rate.range(of: #"^[0-9]+(\.[0-9]+)?[kKmMgG]$"#, options: .regularExpression) != nil {
+            out += "max-rate = \"\(rate)\"\n"
+        }
         return out
     }
 
@@ -245,8 +254,10 @@ enum ConfigBuilder {
         // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
         let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
         out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\nharq = true\ntarget = \(fecTarget)\n"
+        // 313: 不再写 obfs prefix="tls"——UDP 数据报以 TLS 记录头(17 03 03)开头
+        // 是可被一条规则识别的指纹；不写 prefix 时核心按线路选（UDP 无前缀、
+        // faketcp 下才是 TLS 头）。旧链接 obfs=tls 只表示混淆开，无需改。
         out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
-        if activeNode.obfs { out += "prefix = \"tls\"\n" }
         // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
         // cc=auto（params ccMode=auto）：按上次实测丢包决定——TunnelManager 把
         // /status 的 loss_pct（百分数值）存进 UserDefaults lastLossPct，
@@ -262,7 +273,12 @@ enum ConfigBuilder {
             ccEnabled = activeNode.cc
         }
         out += "\n[cc]\nenabled = \(ccEnabled)\n"
-        out += "\n[streams]\ntcp = \(activeNode.streams)\n"
+        // streams.udp 保持关（显式写 false）：313 两端都新时 UDP-on-streams
+        // 已与包模式同速，但出口 <=312.25 时 QUIC-on-stream 只有约 1/10 速；
+        // 本机节点/分流 lane 可能混着旧服务端，包模式 UDP 本来就能跑
+        // QUIC/YouTube。等节点全升 313（链接带 hello=browser）再考虑按
+        // 节点开启，不要全局一刀切。
+        out += "\n[streams]\ntcp = \(activeNode.streams)\nudp = false\n"
 
         var lanes: [String: String] = [:]
         var laneLines: [String] = []
