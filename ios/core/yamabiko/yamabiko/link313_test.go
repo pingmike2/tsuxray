@@ -174,10 +174,10 @@ func TestIPA313OnlineRulesValidate(t *testing.T) {
 	}
 	// Group order/actions mirror OnlineRuleGroups.specs.
 	actions := map[string]string{
-		"global-reject": "block", "app-purify": "block", "global-direct": "direct",
-		"microsoft": "g1", "apple": "direct", "telegram": "g1", "openai": "g1",
-		"antigravity": "g1", "youtube": "g1", "netflix": "g1", "tiktok": "g1",
-		"foreign-media": "g1",
+		"global-reject": "block", "app-purify": "block", "honor-of-kings": "g1",
+		"global-direct": "direct", "microsoft": "g1", "apple": "direct",
+		"telegram": "g1", "openai": "g1", "antigravity": "g1", "youtube": "g1",
+		"netflix": "g1", "tiktok": "g1", "foreign-media": "g1",
 	}
 	var lines []string
 	dropped := map[string]int{}

@@ -16,8 +16,9 @@
 | 奈飞视频 | groups/netflix.txt | 奈飞视频 | 17 |
 | TikTok | groups/tiktok.txt | TikTok | 57 |
 | 国外媒体 | groups/foreign-media.txt | 国外媒体 | 43 |
+| 王者荣耀国际服 | groups/honor-of-kings.txt | 王者荣耀国际服 | 14 |
 
-顺序：全球拦截→应用净化→全球直连→微软服务→苹果服务→电报信息→OpenAI→Antigravity→油管视频→奈飞视频→TikTok→国外媒体。
+顺序：全球拦截→应用净化→王者荣耀国际服→全球直连→微软服务→苹果服务→电报信息→OpenAI→Antigravity→油管视频→奈飞视频→TikTok→国外媒体。
 没有兜底组（v10 去掉漏网之鱼）：都没命中的流量走首页选中的节点。
 可选节点分组在 App「分组」页选节点（也可直连）；全球直连/拦截/净化固定动作。
 旧版 proxy.txt/direct.txt/reject.txt 保留兼容（domain 格式，不含局域网/GEOIP；direct.txt 已含 apple/icloud 域名表，共 334 条）。
@@ -37,3 +38,6 @@ IPA 原内置规则已合并：国内直连后缀 83 条进全球直连（snssdk
 
 ## v11 去掉谷歌FCM
 去掉谷歌FCM（groups/google-fcm.txt，10 条）：iOS 推送走 APNs，FCM 在 iOS 上没必要；其域名/IP 未被其他组覆盖的走首页节点。分组表共 12 张，总计 617 条。旧版 App 升级后自动清掉 tsuxray-google-fcm provider、规则行与同名组。
+
+## v12 新增王者荣耀国际服
+新增王者荣耀国际服（groups/honor-of-kings.txt，14 条：11 条域名 + 2 条 IP-CIDR,no-resolve + 1 条 GEOIP,CN,DIRECT），排在 全球直连 之前；分组页可选节点或直连。域名覆盖核心域 sgameglobal.com、intlgame.com、honorofkings.com，以及腾讯国际发行/账号/GCloud/充值共享域 levelinfinite.com、proximabeta.com、gcloudcs.com、gcloudsdk.com、gcloudsvcs.com、hkgcloudcs.com、nagcloudcs.com、midasbuy.com（后 8 个为共享服务，其他腾讯国际游戏也会命中）。IP 段 43.132.0.0/16 与 183.192.0.0/16 取自 fmz200 的 HonorOfKings.list 并归一化为网络地址。行内 `GEOIP,CN,DIRECT` 覆盖分组策略，让非 HoK 的国内 IP 继续直连；不加 `GEOIP,SG/HK` 是因为本 App 内置的 Xray geoip.dat 只有 CN/PRIVATE/分类共 22 项，没有 SG/HK 等国家数据，写了会让 Xray 加载规则失败，而且按国家会误伤该地区全部流量。分组表共 13 张，总计 631 条。

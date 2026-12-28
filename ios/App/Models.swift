@@ -199,7 +199,9 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     }
 }
 
-/// 在线分流策略组（与仓库 rules/rules.json v11 一致，顺序即匹配顺序）。
+/// 在线分流策略组（与仓库 rules/rules.json v12 一致，顺序即匹配顺序）。
+/// v12: 新增王者荣耀国际服组（域名 + IP-CIDR + GEOIP,CN 直连），排在
+/// 全球直连之前；域名/共享服务见仓库 rules/groups/honor-of-kings.txt。
 /// v11/build67: 去掉谷歌FCM组（iOS 推送走 APNs，FCM 无必要），其流量走首页节点。
 /// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
 /// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
@@ -213,6 +215,8 @@ enum OnlineRuleGroups {
     static let specs: [Spec] = [
         Spec(name: "全球拦截", slug: "global-reject", behavior: "classical", action: "REJECT"),
         Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),
+        // v12: 王者荣耀国际服（HoK Global）；排在 全球直连 前，GEOIP,CN,DIRECT 行仍保国内 IP 直连
+        Spec(name: "王者荣耀国际服", slug: "honor-of-kings", behavior: "classical", action: "王者荣耀国际服"),
         // build55: 全球直连转 classical，合并 IPA 原内置的局域网 CIDR 与 GEOIP,CN
         Spec(name: "全球直连", slug: "global-direct", behavior: "classical", action: "DIRECT"),
         Spec(name: "微软服务", slug: "microsoft", behavior: "classical", action: "微软服务"),
@@ -392,34 +396,46 @@ enum RuleParser {
         return groupAction(name)
     }
 
-    /// rule-provider 里 classical 的行：可能根本没有策略栏
-    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），
-    /// 策略由引用它的 RULE-SET 给。之前按普通规则解析会抛错、整行被静默丢掉——
-    /// 这就是「在线规则不生效」的原因。
+    /// rule-provider 里 classical 的行：可以不带策略栏
+    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），策略由引用它的
+    /// RULE-SET 给；也可以像 Clash classical 那样在行内写 DIRECT / PROXY / REJECT
+    /// （如 GEOIP,CN,DIRECT）覆盖分组策略。之前按普通规则解析会抛错、整行被静默
+    /// 丢掉——这就是「在线规则不生效」的原因。
+    /// 行内策略只认这三个内置动作，不认任意分组名（避免在线规则反向引用分组）。
     static func parseClassical(_ line: String, action: String) -> ManualRule? {
         let parts = line.split(separator: ",", omittingEmptySubsequences: false)
             .map { String($0).trimmingCharacters(in: .whitespaces) }
         guard let head = parts.first?.uppercased() else { return nil }
+        // 行内策略栏（从 start 起第一个内置动作）；没写则沿用 RULE-SET 的策略。
+        func policy(from start: Int) -> String {
+            for part in parts.dropFirst(start) {
+                if let a = RuleParser.action(part) { return a }
+            }
+            return action
+        }
         switch head {
         case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
             let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
-            return ManualRule(kind: kind, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "IP-CIDR", "IP-CIDR6":
             guard parts.count >= 2, isIPValue(parts[1]) else { return nil }
             var value = parts[1]
             if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
             let noResolve = parts.dropFirst(2).contains { $0.uppercased().contains("NO-RESOLVE") }
-            return ManualRule(kind: .cidr, value: value, action: action,
+            return ManualRule(kind: .cidr, value: value, action: policy(from: 2),
                               noResolve: noResolve, expanded: true)
         case "GEOIP":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
-            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "GEOSITE":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
-            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "MATCH":
-            return ManualRule(kind: .match, value: "", action: action, expanded: true)
+            return ManualRule(kind: .match, value: "", action: policy(from: 1), expanded: true)
         default:
             return nil
         }
