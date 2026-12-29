@@ -81,6 +81,9 @@ func (e *Engine) RouteInbound(pkt []byte) bool {
 	return true
 }
 
+// Has says whether a rule about addresses has addr.
+func (e *Engine) Has(addr netip.Addr) bool { return e.router.Has(addr) }
+
 // Snapshot returns current counters for the control plane.
 func (e *Engine) Snapshot() Stats {
 	return Stats{Proxy: e.cProxy.Load(), Direct: e.cDirect.Load(), Smart: e.cSmart.Load(), DNSSteered: e.cDNSSteer.Load()}

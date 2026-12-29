@@ -59,6 +59,9 @@ type namesConfig struct {
 	// ServeStale keeps answers that come through the tunnel and gives them
 	// again, for this long past their TTL while they are renewed; 0 keeps none.
 	ServeStale time.Duration
+	// AtOnce answers a name that was not asked for lately at once, by an address
+	// that stands for it until its own is known (names/stand.go).
+	AtOnce bool
 	// SystemDomestic: Domestic is to be the machine's own resolvers, read
 	// when the run starts.
 	SystemDomestic bool
@@ -154,7 +157,7 @@ func resolverAddrs(lists ...[]names.Server) []netip.Addr {
 }
 
 func parseNamesConfig(d *conf.Doc) (namesConfig, error) {
-	c := namesConfig{Enabled: d.Bool("names.enabled", true), Auto: d.Bool("names.auto", true), Remember: d.Bool("names.remember", true)}
+	c := namesConfig{Enabled: d.Bool("names.enabled", true), Auto: d.Bool("names.auto", true), Remember: d.Bool("names.remember", true), AtOnce: d.Bool("names.at-once", true)}
 	home, err := domesticOf(d)
 	if err != nil {
 		return c, err
@@ -248,14 +251,17 @@ func listsDir(cfgPath string) string {
 type deskParts struct {
 	cfg       namesConfig
 	rules     *names.Rules
-	direct    []string     // the prefixes the split routes send outside the tunnel
-	skip      []netip.Addr // addresses never to route: servers and resolvers
+	direct    []string              // the prefixes the split routes send outside the tunnel
+	skip      []netip.Addr          // addresses never to route: resolvers, and servers
+	server    func(netip.Addr) bool // of the servers that come to be known; nil: none do
 	refuse6   bool
 	carry6    bool
 	physIndex int
 	physName  string
 	out       func() (iface, gateway string) // the way out of the machine now (netcfg.Routes.Out); nil: not known
 	write     func([]byte) error
+	byName    func(from netip.Addr, lane string, resolver netip.Addr) bool // names.Options.ByName; nil: nothing is answered at once
+	ask       func(pkt []byte)
 	hosts     names.HostRouter
 	logf      func(string, ...any)
 	// Where the two resolvers' sockets are opened: domestic ones outside the
@@ -284,9 +290,17 @@ func domesticUpstream(p deskParts) *names.Upstream {
 
 // newDesk builds the desk and the two resolvers it asks.
 func newDesk(p deskParts) (*names.Desk, error) {
-	set, err := names.NewSet(p.direct)
+	opt, err := deskOptions(p)
 	if err != nil {
 		return nil, err
+	}
+	return names.New(opt), nil
+}
+
+func deskOptions(p deskParts) (names.Options, error) {
+	set, err := names.NewSet(p.direct)
+	if err != nil {
+		return names.Options{}, err
 	}
 	skip := make(map[netip.Addr]bool, len(p.skip))
 	for _, a := range p.skip {
@@ -299,24 +313,30 @@ func newDesk(p deskParts) (*names.Desk, error) {
 	if p.probeDial != nil {
 		probe.Dial = p.probeDial
 	}
-	return names.New(names.Options{
+	if !p.cfg.AtOnce {
+		p.byName = nil
+	}
+	return names.Options{
 		Rules:      p.rules,
 		Direct:     set,
-		Skip:       func(a netip.Addr) bool { return skip[a] },
+		Skip:       func(a netip.Addr) bool { return skip[a] || p.server != nil && p.server(a) },
 		Auto:       p.cfg.Auto,
 		Refuse6:    p.refuse6,
 		Carry6:     p.carry6,
 		Domestic:   domestic,
 		Tunnel:     probe,
 		Subnet:     p.cfg.Subnet,
+		Findings:   cacheFingerprint(p.cfg, p.direct),
 		Own:        func(port uint16) bool { return probe.Owns(port) || domestic.Owns(port) },
 		Routes:     p.hosts,
 		Hosts:      insideNamed,
-		HostsAt:    insideAsked,
+		HostsAt:    func(a netip.Addr) bool { return insideAsked(a) && !skip[a] }, // a resolver may be there as well
 		ServeStale: p.cfg.ServeStale,
+		ByName:     p.byName,
+		Ask:        p.ask,
 		ToApp:      p.write,
 		Logf:       p.logf,
-	}), nil
+	}, nil
 }
 
 // runDesk runs the desk until ctx ends, then takes out its routes; the

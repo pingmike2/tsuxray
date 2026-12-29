@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// 把 App 里的节点与设置变成两个核心各自吃的东西。
 enum ConfigBuilder {
@@ -75,12 +76,35 @@ enum ConfigBuilder {
         tunnelAddressLine(ipv6Tunnel: ipv6Tunnel, nodeIP: "")
     }
 
+    /// 本机在隧道内的自动地址（10.9.0.64-250/24）：服务端 `-multi` 允许多台设备，
+    /// 但每台必须有不同的 tun-addr。按 identifierForVendor 稳定派生并写入
+    /// UserDefaults（重装前不变），避免 iPhone/iPad/Mac 全部默认 10.9.0.2 冲突。
+    static func autoTunHost() -> String {
+        let key = "autoTunHost4"
+        if let saved = UserDefaults.standard.string(forKey: key), validTunPrefix(saved) != nil {
+            return saved
+        }
+        let seed = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
+        var h: UInt64 = 1469598103934665603
+        for b in seed.utf8 {
+            h ^= UInt64(b)
+            h &*= 1099511628211
+        }
+        let last = 64 + Int(h % 187) // 64...250，避开服务端 .1 和早期默认 .2
+        let ip = "10.9.0.\(last)/24"
+        UserDefaults.standard.set(ip, forKey: key)
+        return ip
+    }
+
     /// 节点链接 ip=（310.34：服务端给这个客户端绑的隧道内地址，如 10.9.0.5/24）
-    /// 有就用它，没有/写错了退回默认 10.9.0.2/24。给的是网段（10.9.0.0/24）
-    /// 时取段内 +2，跟默认地址同一个位置。
+    /// 有就用它，没有/写错了用本机持久化的自动地址；给的是网段（10.9.0.0/24）
+    /// 时取段内 +2。IPv6 跟随 IPv4 末段（fd09::N/64），否则多设备 IPv6 仍会撞 fd09::2。
     static func tunnelAddressLine(ipv6Tunnel: Bool, nodeIP: String) -> String {
-        let v4 = validTunPrefix(nodeIP) ?? "10.9.0.2/24"
-        return ipv6Tunnel ? "tun-addr = \"\(v4),fd09::2/64\"\n" : "tun-addr = \"\(v4)\"\n"
+        let v4 = validTunPrefix(nodeIP) ?? autoTunHost()
+        let octets = v4.split(separator: "/").first?.split(separator: ".") ?? []
+        let last = octets.last.flatMap { UInt8($0) } ?? 2
+        let v6 = String(format: "fd09::%x/64", last)
+        return ipv6Tunnel ? "tun-addr = \"\(v4),\(v6)\"\n" : "tun-addr = \"\(v4)\"\n"
     }
 
     static func validTunPrefix(_ text: String) -> String? {
@@ -216,11 +240,19 @@ enum ConfigBuilder {
         if !activeNode.password.isEmpty {
             out += "password = \"\(tomlEscape(activeNode.password))\"\n"
         }
+        // 节点链接不写默认 ip=10.9.0.0/24；未指定时由 tunnelAddressLine 用本机
+        // 持久化的自动地址（10.9.0.64-250/24，与一键脚本 10.9.0.1/24 对应），
+        // 自定义 ip 仍优先。IPv6 同步派生 fd09::N/64，多设备不再共用 10.9.0.2/fd09::2。
         out += tunnelAddressLine(ipv6Tunnel: settings.ipv6Mode == 3,
-                                 nodeIP: activeNode.params["ip"] ?? "")
+                                 nodeIP: activeNode.customNodeIP ?? "")
         // 310.34 新键 mode：显式写 adapter，免得 socks-listen 之类残留键把
         // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
         out += "mode = \"adapter\"\n"
+        // 调试开关：打开后核心输出详细日志（路径试探、握手、FEC、重连等）；
+        // 关闭时不写该键，保持核心默认的简报日志。
+        if settings.debugLog {
+            out += "verbose = true\n"
+        }
         // 系统 DNS：核心默认塞 1.1.1.1 / 8.8.8.8 给系统，国内站点会被解析到海外 CDN
         // 边缘，虽然直连但很慢（这也是「自动分流不如 Loon」的来源）。自动分流模式下
         // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
@@ -578,7 +610,7 @@ enum ConfigBuilder {
         servers.append(fallback)
 
         let levels = ["info", "warning", "error"]
-        let logLevel = levels[min(2, max(0, settings.logLevel))]
+        let logLevel = settings.debugLog ? "debug" : levels[min(2, max(0, settings.logLevel))]
 
         let inbound: [String: Any] = [
             "tag": "socks-in",

@@ -4,11 +4,8 @@ package yamabiko
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io/fs"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,14 +17,6 @@ import (
 
 // What making yamabiko a service takes on every system that has it as one.
 
-// overSocket is a client of what listens on the socket at path, whatever host
-// it is given.
-func overSocket(path string) *http.Client {
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
-	}}}
-}
-
 // quitRunning stops the yamabiko that runs with this configuration by
 // itself, if one does, and waits for its adapter to be free.
 func quitRunning(doc *conf.Doc, config string) error {
@@ -35,21 +24,15 @@ func quitRunning(doc *conf.Doc, config string) error {
 	if addr == "" {
 		return nil
 	}
-	client := &http.Client{Timeout: 5 * time.Second}
-	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(filepath.Dir(config), path)
-		}
-		addr, client = "localhost", overSocket(path)
-	}
-	resp, err := client.Post("http://"+addr+"/quit", "", nil)
+	client := overControl(addr, config)
+	resp, err := client.Post("http://localhost/quit", "", nil)
 	if err != nil {
 		return nil // none answers
 	}
 	resp.Body.Close()
 	for range 150 {
 		time.Sleep(200 * time.Millisecond)
-		if resp, err := client.Get("http://" + addr + "/status"); err != nil {
+		if resp, err := client.Get("http://localhost/status"); err != nil {
 			time.Sleep(time.Second) // the control plane goes before the adapter does
 			return nil
 		} else {

@@ -54,8 +54,8 @@ func (n *meshNode) exits() (names []string) {
 // all is every exit there is, each once: the configuration's, then the machines of the network
 // that are exits. twins says which of the first are such a machine too, and its name there.
 func (l *liveClient) all() (exits []string, twins map[string]string) {
-	exits, twins = slices.Clone(l.names), map[string]string{}
-	links := l.linked.Load()
+	names, links := l.names(), l.linked.Load()
+	exits, twins = slices.Clone(names), map[string]string{}
 	for _, m := range l.node.machines() {
 		if !m.exit {
 			continue
@@ -63,7 +63,7 @@ func (l *liveClient) all() (exits []string, twins map[string]string) {
 		listed := false
 		for _, a := range m.places() {
 			for _, name := range (*links)[a] {
-				if _, is := twins[name]; slices.Contains(l.names, name) && (!is || m.rtt > 0) { // one that has gone may have had the address before
+				if _, is := twins[name]; slices.Contains(names, name) && (!is || m.rtt > 0) { // one that has gone may have had the address before
 					twins[name], listed = m.name, true
 				}
 			}

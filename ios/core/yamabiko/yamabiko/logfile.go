@@ -76,8 +76,12 @@ func (l *logFile) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// coreLog is what main points the log package at; the control plane serves it.
-var coreLog = logs.New(1000)
+// coreLog is what main points the log package at; the control plane serves it. Log is for a program
+// that yamabiko is a part of to do the same.
+var (
+	coreLog = logs.New(1000)
+	Log     = coreLog
+)
 
 // logOutput is where the log goes: the ring GET /logs serves, the file if
 // there is one (nil: none), then stderr. That comes last: a yamabiko started

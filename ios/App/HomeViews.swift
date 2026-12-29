@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
@@ -113,61 +114,18 @@ struct HomeView: View {
                             .foregroundColor(tunnel.connected && tunnel.tunnelStale ? .red
                                              : (tunnel.connected ? .green : .secondary))
                     }
-                    if tunnel.connected && tunnel.bytesDown > 0 {
-                        HStack {
-                            Text("流量")
-                            Spacer()
-                            Text("↑ \(bytes(tunnel.bytesUp))  ↓ \(bytes(tunnel.bytesDown))")
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected && (tunnel.speedDown > 0 || tunnel.speedUp > 0) {
-                        HStack {
-                            Text("速率")
-                            Spacer()
-                            Text("↑ \(rate(tunnel.speedUp))/s  ↓ \(rate(tunnel.speedDown))/s")
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected && tunnel.rttMs > 0 {
-                        HStack {
-                            Text("延迟")
-                            Spacer()
-                            Text(String(format: "%.0f ms", tunnel.rttMs)
-                                 + (tunnel.minRttMs > 0 ? String(format: "（最低 %.0f）", tunnel.minRttMs) : ""))
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected && tunnel.btlbwMbps > 0 {
-                        HStack {
-                            Text("估计带宽")
-                            Spacer()
-                            Text(String(format: "%.1f Mbps", tunnel.btlbwMbps))
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected && tunnel.lossPct > 0.05 {
-                        HStack {
-                            Text("丢包")
-                            Spacer()
-                            Text(String(format: "%.1f%%", tunnel.lossPct))
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected, let delay = tunnel.tunnelDelayMs {
-                        HStack {
-                            Text("延迟")
-                            Spacer()
-                            Text("\(delay) ms")
-                                .font(.system(.footnote, design: .monospaced))
-                        }
-                    }
-                    if tunnel.connected {
-                        Button(speedTesting ? "测速中…" : "测速（下载 10 MB）") { runSpeedTest() }
-                            .disabled(speedTesting)
-                        if !speedResult.isEmpty {
-                            Text(speedResult).font(.footnote).foregroundColor(.secondary)
-                        }
+                    // 固定显示：不随采样值/连接状态增删行，没数据时显示占位，
+                    // 避免连接成功后流量、延迟、带宽、丢包等项一闪一闪。
+                    statRow("流量", sessionActive ? "↑ \(bytes(tunnel.bytesUp))  ↓ \(bytes(tunnel.bytesDown))" : "—")
+                    statRow("速率", sessionActive ? "↑ \(rate(tunnel.speedUp))/s  ↓ \(rate(tunnel.speedDown))/s" : "—")
+                    statRow("延迟", latencyText)
+                    statRow("估计带宽", sessionActive && tunnel.btlbwMbps > 0
+                            ? String(format: "%.1f Mbps", tunnel.btlbwMbps) : "—")
+                    statRow("丢包", sessionActive ? String(format: "%.1f%%", tunnel.lossPct) : "—")
+                    Button(speedTesting ? "测速中…" : "测速（下载 10 MB）") { runSpeedTest() }
+                        .disabled(speedTesting || !tunnel.connected)
+                    if !speedResult.isEmpty {
+                        Text(speedResult).font(.footnote).foregroundColor(.secondary)
                     }
                     Button(action: toggle) {
                         HStack {
@@ -198,10 +156,16 @@ struct HomeView: View {
                     }
                 }
 
-                Section("多路径") { ForEach(Array(tunnel.paths.filter{($0["active"] as? Bool)==true}.enumerated()), id: \.offset) { i, p in let sent=(p["sent"] as? NSNumber)?.doubleValue ?? 0; let recv=(p["received"] as? NSNumber)?.doubleValue ?? 0; let total=max(1,tunnel.paths.reduce(0.0){$0+(($1["sent"] as? NSNumber)?.doubleValue ?? 0)+(($1["received"] as? NSNumber)?.doubleValue ?? 0)}); HStack { Text("\(i+1)"); Circle().fill((p["active"] as? Bool)==true ? Color.green : Color.gray).frame(width:8,height:8); Text((p["active"] as? Bool)==true ? "活跃" : "待命"); ProgressView(value:(sent+recv)/total).tint(.green).frame(maxWidth:.infinity); Text("\((p["rtt_ms"] as? NSNumber)?.intValue ?? 0) ms"); Spacer(); Text(String(format:"%.0f|%.0f",(sent+recv)/total*100,((p["loss"] as? NSNumber)?.doubleValue ?? 0)*100)) } } }
+                Section("多路径") {
+                    // 行数始终按配置的 paths 固定：未连接时全部灰色「待命」，
+                    // 连上后逐路更新为活跃/待命、延迟、占比与丢包。
+                    ForEach(pathRows) { row in
+                        pathRow(row)
+                    }
+                }
                 Section {
                     Button("日志") { showLog = true }
-                    let recent = tunnel.log.suffix(3)
+                    let recent = Array(tunnel.log.suffix(3).reversed())
                     if !recent.isEmpty {
                         Text(recent.joined(separator: "\n"))
                             .font(.system(.caption, design: .monospaced))
@@ -238,6 +202,98 @@ struct HomeView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private var sessionActive: Bool { tunnel.connected || tunnel.connecting }
+
+    private func statRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(value)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundColor(value == "—" ? .secondary : .primary)
+        }
+    }
+
+    private var latencyText: String {
+        guard sessionActive else { return "—" }
+        if tunnel.rttMs > 0 {
+            return String(format: "%.0f ms", tunnel.rttMs)
+                + (tunnel.minRttMs > 0 ? String(format: "（最低 %.0f）", tunnel.minRttMs) : "")
+        }
+        if let delay = tunnel.tunnelDelayMs { return "\(delay) ms" }
+        return "—"
+    }
+
+    private struct PathRow: Identifiable {
+        let id: Int
+        let active: Bool
+        let dead: Bool
+        let rttMs: Int?
+        let sent: Double
+        let received: Double
+        let loss: Double?
+    }
+
+    private var configuredPaths: Int { max(1, min(4, state.settings.paths)) }
+
+    private var pathRows: [PathRow] {
+        let configured = configuredPaths
+        let live = tunnel.connected ? tunnel.paths : []
+        let count = max(configured, live.count)
+        return (0..<count).map { i in
+            if i < live.count {
+                let p = live[i]
+                return PathRow(
+                    id: i,
+                    active: (p["active"] as? Bool) == true,
+                    dead: (p["dead"] as? Bool) == true,
+                    rttMs: (p["rtt_ms"] as? NSNumber)?.intValue,
+                    sent: (p["sent"] as? NSNumber)?.doubleValue ?? 0,
+                    received: (p["received"] as? NSNumber)?.doubleValue ?? 0,
+                    loss: (p["loss"] as? NSNumber)?.doubleValue)
+            }
+            // paths == 1 时核心不返回逐路数组，用整体统计作为唯一通道；
+            // 刚连上还没拿到首份逐路状态时也先让第 1 路顶上。
+            if i == 0 && tunnel.connected {
+                return PathRow(
+                    id: i, active: true, dead: false,
+                    rttMs: tunnel.rttMs > 0 ? Int(tunnel.rttMs.rounded()) : nil,
+                    sent: Double(tunnel.bytesUp),
+                    received: Double(tunnel.bytesDown),
+                    loss: tunnel.lossPct)
+            }
+            return PathRow(id: i, active: false, dead: false, rttMs: nil,
+                           sent: 0, received: 0, loss: nil)
+        }
+    }
+
+    private var pathTotal: Double {
+        max(1, pathRows.reduce(0.0) { $0 + $1.sent + $1.received })
+    }
+
+    private func pathRow(_ row: PathRow) -> some View {
+        let color: Color = row.dead ? .red : (row.active ? .green : .gray)
+        let label = row.dead ? "断开" : (row.active ? "活跃" : "待命")
+        let share = min(1, (row.sent + row.received) / pathTotal)
+        let hasStats = row.active || row.sent + row.received > 0 || row.loss != nil
+        let loss = (row.loss ?? 0) * 100
+        return HStack {
+            Text("\(row.id + 1)")
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(label)
+                .foregroundColor(row.active ? .primary : .secondary)
+            ProgressView(value: share)
+                .tint(color)
+                .frame(maxWidth: .infinity)
+            Text(row.rttMs.map { "\($0) ms" } ?? "— ms")
+                .foregroundColor(row.active ? .primary : .secondary)
+            Spacer()
+            Text(hasStats ? String(format: "%.0f|%.0f", share * 100, loss) : "—|—")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+        }
     }
 
     private func toggle() {
@@ -295,14 +351,30 @@ struct HomeView: View {
 struct LogView: View {
     @EnvironmentObject var tunnel: TunnelManager
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
+
+    private var displayedText: String {
+        // 列表里是倒序显示的（最新在上），复制保持与屏幕看到的一致
+        tunnel.log.reversed().joined(separator: "\n")
+    }
 
     var body: some View {
         NavigationView {
-            List(tunnel.log, id: \.self) { line in
+            List(Array(tunnel.log.reversed()), id: \.self) { line in
                 Text(line).font(.system(.caption, design: .monospaced))
             }
             .navigationTitle("日志")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button(copied ? "已复制" : "复制") {
+                        UIPasteboard.general.string = displayedText
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copied = false
+                        }
+                    }
+                    .disabled(tunnel.log.isEmpty)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("关闭") { dismiss() }
                 }

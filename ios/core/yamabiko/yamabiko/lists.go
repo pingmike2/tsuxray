@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,6 +47,7 @@ type rangeRoutes interface {
 type listRouting struct {
 	routes  rangeRoutes
 	through []netip.Addr
+	inside  []netip.Prefix // what goes into the tunnel whatever a list says
 }
 
 // listRoutes is set where the adapter is yamabiko's own; nil where it is the
@@ -81,11 +83,11 @@ func routeLists(desk *names.Desk) {
 	outside, inside := desk.Networks()
 	outside = without(outside, held.through)
 	before := routes.Len()
-	kept, err := routes.Set(outside, inside)
+	kept, err := routes.Set(outside, slices.Concat(inside, held.inside))
 	if err != nil {
 		log.Printf("yamabiko: names: the lists' networks: %v", err)
 	}
-	if before+len(outside)+len(inside) > 0 {
+	if before-len(held.inside)+len(outside)+len(inside) > 0 {
 		log.Printf("yamabiko: names: the lists' networks: %d kept outside the tunnel, %d sent into it; %d of them have a route already and keep it", len(outside), len(inside), kept)
 	}
 }
@@ -93,8 +95,8 @@ func routeLists(desk *names.Desk) {
 // listKeeper keeps the copies of the lists that route.rules names by address,
 // and gives the desk the rules again when one has changed.
 type listKeeper struct {
-	cfgPath string    // lists are found beside it, and the copies kept there
-	doc     *conf.Doc // the config, where it is not a file to be read again at each look
+	cfgPath string           // lists are found beside it, and the copies kept there
+	now     func() *conf.Doc // the config, where it is not a file to be read again at each look
 	desk    *names.Desk
 	client  *http.Client
 	said    map[string]string // what was last logged of each list, so that one that keeps failing says so once
@@ -204,8 +206,8 @@ func (k *listKeeper) look(ctx context.Context) (every time.Duration, failed bool
 }
 
 func (k *listKeeper) config() (*conf.Doc, error) {
-	if k.doc != nil {
-		return k.doc, nil
+	if k.now != nil {
+		return k.now(), nil
 	}
 	return conf.ParseFile(k.cfgPath)
 }

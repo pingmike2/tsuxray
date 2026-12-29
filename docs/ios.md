@@ -3,10 +3,19 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.1` → `TsuXray.ipa`。
+下载：Releases 里的 `ios-v0.4.6` → `TsuXray.ipa`。
 
-当前版本 **0.4.1 / build 19**，隧道核心跟上上游 **tsubasa / yamabiko 312.25**，Xray 跟到 **26.12.22**
+当前版本 **0.4.6 / build 22**，隧道核心跟上上游 **tsubasa / yamabiko 313.43**，Xray 跟到 **26.12.22**
 （`github.com/xtls/libxray` `v1.261222.0`）。
+
+## 0.4.6 跟到 313.43 + 在线规则 v13
+
+- 核心升 **tsubasa / yamabiko 313.43**：修 `-gateway` 在 nftables 主机上反复重装防火墙吃 CPU、
+  防火墙清空链后自动恢复、`-routes` 下 Linux 本机服务回包、Mesh 首连偶发切断；
+  新增首次访问站点提前建连（`names.at-once`，需两端 313.43+）。
+- 适配 313 的 `mobile.TunnelControl` 返回类型（`*mobile.Answer`）。
+- 在线规则表升 **v13**（去重）：新增「王者荣耀国际服」组（域名 + IP-CIDR + GEOIP,CN），
+  排在「全球直连」之前；classical 规则支持行内策略（DIRECT / PROXY / REJECT）。
 
 ## 0.4.1 跟上游 312.25
 

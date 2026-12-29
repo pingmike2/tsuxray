@@ -88,6 +88,13 @@ func newFlowsView(own ...netip.Addr) *flowsView {
 	return v
 }
 
+// nobodys finds no program: with an adapter of the system's, that says of no connection whose it is.
+type nobodys struct{}
+
+func (nobodys) Lookup(netip.Addr, uint16, procmatch.Proto) (p procmatch.Process, ok bool) { return }
+func (nobodys) All() []procmatch.Flow                                                     { return nil }
+func (nobodys) Refresh() error                                                            { return nil }
+
 func protoOf(udp bool) procmatch.Proto {
 	if udp {
 		return procmatch.UDP

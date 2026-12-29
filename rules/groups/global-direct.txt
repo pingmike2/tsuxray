@@ -4,21 +4,13 @@
 # 含原默认在线规则合并: Loyalsoldier lancidr.txt 28 条(与局域网 CIDR 去重)、GEOSITE,cn;
 # cncidr.txt 5404 条不逐条嵌入: GEOIP,CN + 核心 domestic=cn 内置约 5500 条 CN 网段即等价表,
 # 逐条展开进 50MB 扩展只会重复占内存(见 README)
+# 去重: 已被同组 DOMAIN-SUFFIX,cn / qq.com 覆盖的 .cn 与 *.qq.com 子域不再重复列举
 DOMAIN-SUFFIX,cn
-DOMAIN-SUFFIX,com.cn
-DOMAIN-SUFFIX,net.cn
-DOMAIN-SUFFIX,org.cn
-DOMAIN-SUFFIX,gov.cn
-DOMAIN-SUFFIX,edu.cn
 DOMAIN-SUFFIX,qq.com
 DOMAIN-SUFFIX,tencent.com
 DOMAIN-SUFFIX,tencent-cloud.com
 DOMAIN-SUFFIX,myqcloud.com
-DOMAIN-SUFFIX,qpic.cn
-DOMAIN-SUFFIX,gtimg.cn
-DOMAIN-SUFFIX,weixin.qq.com
 DOMAIN-SUFFIX,wechat.com
-DOMAIN-SUFFIX,wx.qq.com
 DOMAIN-SUFFIX,taobao.com
 DOMAIN-SUFFIX,tmall.com
 DOMAIN-SUFFIX,alibaba.com
@@ -50,7 +42,6 @@ DOMAIN-SUFFIX,didichuxing.com
 DOMAIN-SUFFIX,bilibili.com
 DOMAIN-SUFFIX,bilivideo.com
 DOMAIN-SUFFIX,hdslb.com
-DOMAIN-SUFFIX,acfun.cn
 DOMAIN-SUFFIX,douyin.com
 DOMAIN-SUFFIX,douyinpic.com
 DOMAIN-SUFFIX,douyinstatic.com
@@ -66,9 +57,6 @@ DOMAIN-SUFFIX,mgtv.com
 DOMAIN-SUFFIX,huya.com
 DOMAIN-SUFFIX,douyu.com
 DOMAIN-SUFFIX,weibo.com
-DOMAIN-SUFFIX,weibo.cn
-DOMAIN-SUFFIX,sina.com.cn
-DOMAIN-SUFFIX,sinaimg.cn
 DOMAIN-SUFFIX,zhihu.com
 DOMAIN-SUFFIX,zhimg.com
 DOMAIN-SUFFIX,sohu.com
@@ -81,9 +69,6 @@ DOMAIN-SUFFIX,127.net
 DOMAIN-SUFFIX,ctrip.com
 DOMAIN-SUFFIX,qunar.com
 DOMAIN-SUFFIX,fliggy.com
-DOMAIN-SUFFIX,12306.cn
-DOMAIN-SUFFIX,apple.com.cn
-DOMAIN-SUFFIX,icloud.com.cn
 DOMAIN-SUFFIX,mzstatic.com
 DOMAIN-SUFFIX,aaplimg.com
 DOMAIN-SUFFIX,apple-dns.net
@@ -109,18 +94,14 @@ DOMAIN-SUFFIX,jdimg.com
 DOMAIN-SUFFIX,meituan.net
 DOMAIN-SUFFIX,dpfile.com
 DOMAIN-SUFFIX,douban.com
-DOMAIN-SUFFIX,icbc.com.cn
 DOMAIN-SUFFIX,ccb.com
 DOMAIN-SUFFIX,abchina.com
-DOMAIN-SUFFIX,boc.cn
 DOMAIN-SUFFIX,bankcomm.com
 DOMAIN-SUFFIX,cmbchina.com
 DOMAIN-SUFFIX,pingan.com
 DOMAIN-SUFFIX,sf-express.com
 DOMAIN-SUFFIX,sogou.com
-DOMAIN-SUFFIX,360.cn
 DOMAIN-SUFFIX,xunlei.com
-DOMAIN-SUFFIX,feishu.cn
 # 局域网/保留网段 (原 IPA lanCIDRs 内置)
 IP-CIDR,10.0.0.0/8,no-resolve
 IP-CIDR,100.64.0.0/10,no-resolve
@@ -154,3 +135,9 @@ IP-CIDR6,fc00::/7,no-resolve
 IP-CIDR6,fe80::/10,no-resolve
 IP-CIDR6,ff00::/8,no-resolve
 GEOSITE,cn
+# 自定义域
+DOMAIN-SUFFIX,666291.xyz
+DOMAIN-SUFFIX,333291.xyz
+DOMAIN-SUFFIX,muoua.top
+DOMAIN-SUFFIX,wogg.net
+DOMAIN-SUFFIX,888484.xyz

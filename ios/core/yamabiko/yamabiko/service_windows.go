@@ -281,6 +281,11 @@ func socketRights(user string) string {
 	return "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGW;;;" + user + ")"
 }
 
+// giveToUser gives a socket to the user the service was installed for.
+func giveToUser(path string) error {
+	return secure(path, windows.SE_FILE_OBJECT, socketRights(serviceRun.user))
+}
+
 func serviceRights(user *windows.SID) string {
 	const all = "CCDCLCSWRPWPDTLOCRSDRCWDWO"
 	return "D:(A;;" + all + ";;;SY)(A;;" + all + ";;;BA)(A;;CCLCSWRPWPLOCRRC;;;" + user.String() + ")"

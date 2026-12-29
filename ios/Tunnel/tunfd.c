@@ -3,6 +3,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <mach/mach.h>
 #include <mach/task_info.h>
 #include <os/proc.h>
@@ -132,6 +133,13 @@ void tsx_trace(const char *path, const char *text)
 {
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
+    /* 长时间挂着 VPN 时心跳会一直追加：超过 512KB 就从头写，避免无限增长
+     * （也避免 App 出错时 traceTail() 把整个大文件读进内存）。 */
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 512 * 1024) {
+        ftruncate(fd, 0);
+        lseek(fd, 0, SEEK_SET);
+    }
     char stamp[32];
     time_t now = time(NULL);
     struct tm tm;

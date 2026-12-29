@@ -187,6 +187,9 @@ func (r *laneRouting) ofAddr(addr netip.Addr) string {
 // ofNet is the lane of the narrowest network that holds addr. A rule written
 // out stands over a list's network of the same width.
 func (r *laneRouting) ofNet(addr netip.Addr) string {
+	if names.StandIns.Contains(addr) {
+		return "" // a list may have them among a machine's own networks, and it is for the name that one is
+	}
 	lane, bits := "", -1
 	for _, n := range r.nets {
 		if n.net.Contains(addr) {

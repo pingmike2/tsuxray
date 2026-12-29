@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -171,6 +172,7 @@ func openCache(key, sealed []byte) ([]byte, error) {
 // namesCache keeps a desk's findings in a file.
 type namesCache struct {
 	data, keyPath string
+	mu            sync.Mutex // of the next, which another configuration changes
 	fingerprint   string
 	exits         atomic.Pointer[func() string] // cacheFile.Exits as it is now
 	saved         uint64                        // what Remember said at the last save
@@ -180,6 +182,15 @@ type namesCache struct {
 func (c *namesCache) from(exits func() string) {
 	if c != nil {
 		c.exits.Store(&exits)
+	}
+}
+
+// of says what the findings depend on from now on.
+func (c *namesCache) of(fingerprint string) {
+	if c != nil {
+		c.mu.Lock()
+		c.fingerprint = fingerprint
+		c.mu.Unlock()
 	}
 }
 
@@ -258,7 +269,10 @@ func (c *namesCache) save(desk *names.Desk, force bool) error {
 	if !force && learned == c.saved {
 		return nil
 	}
-	plain, err := json.Marshal(cacheFile{Fingerprint: c.fingerprint, Exits: c.where(), Saved: time.Now().UTC(), Memory: m})
+	c.mu.Lock()
+	of := c.fingerprint
+	c.mu.Unlock()
+	plain, err := json.Marshal(cacheFile{Fingerprint: of, Exits: c.where(), Saved: time.Now().UTC(), Memory: m})
 	if err != nil {
 		return err
 	}

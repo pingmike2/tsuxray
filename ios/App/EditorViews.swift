@@ -67,8 +67,8 @@ struct NodeEditorView: View {
                     Section(
                         header: Text("look 伪装 / 313 服务端"),
                         footer: Text("""
-                        look：QUIC 伪装。开着时混淆不生效（两者不共用），需要服务端也开了 -look。
-                        服务端是 rc.2.5（旧版）就留「关」。核心 300.04 起支持，rc.3 与 300.04 服务端互通，旧服务端照连。
+                        look：QUIC 伪装。开着时混淆不生效（两者不共用），服务端 313.43 一键脚本默认开启。
+                        伪装域名可留空：313.43 客户端按密码+服务器自动从 16 个 HTTP/3 站点选站并在被拦时换站/换端口。
                         """)) {
                         Picker("伪装 look", selection: $node.look) {
                             Text("关").tag("")
@@ -85,11 +85,11 @@ struct NodeEditorView: View {
                             Text("连接与节点探测都按浏览器式 hello 握手（服务端需 313）")
                                 .font(.caption).foregroundColor(.secondary)
                         }
-                        TextField("伪装域名 (sni)", text: $node.sni)
+                        TextField("伪装域名 (sni，留空=自动选站)", text: $node.sni)
                             .autocapitalization(.none).disableAutocorrection(true)
                             .disabled(node.look.isEmpty)
-                        if node.effectiveSNI != node.sni {
-                            Text("313: 这个域名部分网络会拦、隧道停滞约三分钟，连接时自动换成 \(node.effectiveSNI)")
+                        if node.look == "quic" && node.effectiveSNI != node.sni {
+                            Text("313.43: google/youtube/facebook 域名易被拦截，连接时改用自动选站（留空）")
                                 .font(.caption).foregroundColor(.secondary)
                         }
                         TextField("端口跳跃 hop（如 10m，空=关）", text: $node.hop)
@@ -268,6 +268,19 @@ struct SettingsView: View {
                     NavigationLink("看域名走了哪条路（抖音/短剧慢先查这里）") {
                         DiagnosticsView()
                     }
+                }
+
+                Section(
+                    header: Text("调试"),
+                    footer: Text("打开后核心写入详细日志（路径试探、握手、FEC、重连等），日志页会保留更多行数；关闭保持默认简报日志。会增加日志量和耗电，排查完建议关闭。连接中切换会自动重连生效。")
+                ) {
+                    Toggle("详细日志（调试）", isOn: $state.settings.debugLog)
+                        .onChange(of: state.settings.debugLog) { _ in
+                            if tunnel.connected, let node = state.activeNode {
+                                tunnel.restartForDebugLogChange(node: node, settings: state.settings,
+                                                                nodes: state.nodes, groups: state.groups)
+                            }
+                        }
                 }
 
                 Section(header: Text("共享目录（自签证书排查）")) {

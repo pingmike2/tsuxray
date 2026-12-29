@@ -71,7 +71,7 @@ struct DiagnosticsView: View {
                         HStack {
                             Text(key).font(.caption)
                             Spacer()
-                            Text("\(stats[key] ?? "")").font(.caption).foregroundColor(.secondary)
+                            Text(String(describing: stats[key] ?? "")).font(.caption).foregroundColor(.secondary)
                         }
                     }
                 }

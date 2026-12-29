@@ -69,16 +69,15 @@ struct Node: Codable, Identifiable, Hashable {
 
     var isTsubasa: Bool { type == "tsubasa" }
 
-    /// 313: QUIC look 的 sni 若是 www.google.com / www.youtube.com /
-    /// www.facebook.com，部分网络会拦这个名字、隧道停滞约三分钟
-    /// （312.25 文档曾推荐这三个）。生成核心 URI/分享链接时换成
-    /// www.fastly.com（上游推荐、支持 HTTP/3）；存量节点不用重导入，
-    /// 服务端从客户端握手读名字，无需改服务端（-look-site 固定站点除外）。
+    /// 313.43：QUIC look 的 look-name/sni 可以留空，客户端按密码+服务器地址
+    /// 自动从 16 个 HTTP/3 站点里选站（被切断时换站/换端口）。
+    /// 旧版曾被拦的 google/youtube/facebook 伪装域名统一映射为空=自动选站；
+    /// 服务端 313.43 的 -link 也是这样省略 sni 的。
     var effectiveSNI: String {
         if isTsubasa, look == "quic",
            ["www.google.com", "google.com", "www.youtube.com", "youtube.com",
             "www.facebook.com", "facebook.com"].contains(sni.lowercased()) {
-            return "www.fastly.com"
+            return ""
         }
         return sni
     }
@@ -118,7 +117,7 @@ struct Node: Codable, Identifiable, Hashable {
         guard isTsubasa else { return nil }
         let lk = look == "none" ? "" : look
         if !lk.isEmpty {
-            if sni.isEmpty { return "look 节点缺 sni（伪装域名）" }
+            // 313.43：look 不再要求 sni（留空自动选 16 个 HTTP/3 站点）
             // 核心 subscribe 的搭配：quic 走 udp/faketcp-auto，tls 走 tcp/faketcp
             if lk == "quic" && !["udp", "auto", "faketcp-auto"].contains(transport) { return "look=quic 只能走 udp" }
             if lk == "tls" && !["tcp", "faketcp"].contains(transport) { return "look=tls 只能走 faketcp" }
@@ -148,6 +147,7 @@ struct Settings: Codable {
     var fecTarget: String = "0.0005"
     var paths: Int = 4           // 全局多路径并发 1...4，所有节点共用
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
+    var debugLog: Bool = false   // 调试：打开详细日志（产物见设置页「调试」）
     var providers: [RuleProvider] = []   // Clash rule-providers
 
     static let ruleModes = ["自动分流", "全局代理", "全局直连"]
@@ -157,7 +157,7 @@ struct Settings: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, paths, logLevel, providers
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, paths, logLevel, debugLog, providers
     }
 
     // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
@@ -171,6 +171,7 @@ struct Settings: Codable {
         fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
         paths = max(1, min(4, try c.decodeIfPresent(Int.self, forKey: .paths) ?? 4))
         logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
+        debugLog = try c.decodeIfPresent(Bool.self, forKey: .debugLog) ?? false
         providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
     }
 }
@@ -199,7 +200,10 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     }
 }
 
-/// 在线分流策略组（与仓库 rules/rules.json v11 一致，顺序即匹配顺序）。
+/// 在线分流策略组（与仓库 rules/rules.json v13 一致，顺序即匹配顺序）。
+/// v13: 规则去重（组内父子后缀/关键词重复、跨组重复项已清理，详见 rules/README.md）。
+/// v12/build71: 新增王者荣耀国际服组（域名 + IP-CIDR），排在
+/// 全球直连之前；非 HoK 的国内 IP 由全球直连 GEOIP,CN 直连。域名/共享服务见 rules/groups/honor-of-kings.txt。
 /// v11/build67: 去掉谷歌FCM组（iOS 推送走 APNs，FCM 无必要），其流量走首页节点。
 /// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
 /// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
@@ -213,13 +217,15 @@ enum OnlineRuleGroups {
     static let specs: [Spec] = [
         Spec(name: "全球拦截", slug: "global-reject", behavior: "classical", action: "REJECT"),
         Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),
+        // v12: 王者荣耀国际服（HoK Global）；排在 全球直连 前，其余国内 IP 由全球直连 GEOIP,CN / 核心 domestic=cn 直连
+        Spec(name: "王者荣耀国际服", slug: "honor-of-kings", behavior: "classical", action: "王者荣耀国际服"),
         // build55: 全球直连转 classical，合并 IPA 原内置的局域网 CIDR 与 GEOIP,CN
         Spec(name: "全球直连", slug: "global-direct", behavior: "classical", action: "DIRECT"),
         Spec(name: "微软服务", slug: "microsoft", behavior: "classical", action: "微软服务"),
         Spec(name: "苹果服务", slug: "apple", behavior: "classical", action: "苹果服务"),
         Spec(name: "电报信息", slug: "telegram", behavior: "classical", action: "电报信息"),
         Spec(name: "OpenAI", slug: "openai", behavior: "classical", action: "OpenAI"),
-        Spec(name: "Antigravity", slug: "antigravity", behavior: "classical", action: "Antigravity"),
+        // build73/v13: 去掉 Antigravity 分组（规则与策略组一并移除）
         Spec(name: "油管视频", slug: "youtube", behavior: "classical", action: "油管视频"),
         Spec(name: "奈飞视频", slug: "netflix", behavior: "classical", action: "奈飞视频"),
         Spec(name: "TikTok", slug: "tiktok", behavior: "classical", action: "TikTok"),
@@ -244,7 +250,7 @@ enum OnlineRuleGroups {
     static func migrate(settings: inout Settings) {
         // build62/v9: 已去掉的 IP检测 / 节点选择；build67/v11: 谷歌FCM。
         // 旧设置里的 provider 与 RULE-SET 行一并清掉，否则还会去拉已删除的表。
-        let removedSlugs: Set<String> = ["ip-check", "node-select", "google-fcm"]
+        let removedSlugs: Set<String> = ["ip-check", "node-select", "google-fcm", "antigravity"]
         // build64/v10: 漏网之鱼兜底组已去掉，旧设置里的 MATCH,漏网之鱼
         // 行清掉，未命中改走首页节点；用户自己写的 MATCH,PROXY/DIRECT/
         // REJECT/其他分组不动。
@@ -392,34 +398,46 @@ enum RuleParser {
         return groupAction(name)
     }
 
-    /// rule-provider 里 classical 的行：可能根本没有策略栏
-    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），
-    /// 策略由引用它的 RULE-SET 给。之前按普通规则解析会抛错、整行被静默丢掉——
-    /// 这就是「在线规则不生效」的原因。
+    /// rule-provider 里 classical 的行：可以不带策略栏
+    /// （DOMAIN-SUFFIX,ads.example、IP-CIDR,1.0.0.0/8,no-resolve），策略由引用它的
+    /// RULE-SET 给；也可以像 Clash classical 那样在行内写 DIRECT / PROXY / REJECT
+    /// （如 GEOIP,CN,DIRECT）覆盖分组策略。之前按普通规则解析会抛错、整行被静默
+    /// 丢掉——这就是「在线规则不生效」的原因。
+    /// 行内策略只认这三个内置动作，不认任意分组名（避免在线规则反向引用分组）。
     static func parseClassical(_ line: String, action: String) -> ManualRule? {
         let parts = line.split(separator: ",", omittingEmptySubsequences: false)
             .map { String($0).trimmingCharacters(in: .whitespaces) }
         guard let head = parts.first?.uppercased() else { return nil }
+        // 行内策略栏（从 start 起第一个内置动作）；没写则沿用 RULE-SET 的策略。
+        func policy(from start: Int) -> String {
+            for part in parts.dropFirst(start) {
+                if let a = RuleParser.action(part) { return a }
+            }
+            return action
+        }
         switch head {
         case "DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
             let kind: RuleKind = head == "DOMAIN" ? .domain : (head == "DOMAIN-SUFFIX" ? .suffix : .keyword)
-            return ManualRule(kind: kind, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: kind, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "IP-CIDR", "IP-CIDR6":
             guard parts.count >= 2, isIPValue(parts[1]) else { return nil }
             var value = parts[1]
             if !value.contains("/") { value += value.contains(":") ? "/128" : "/32" }
             let noResolve = parts.dropFirst(2).contains { $0.uppercased().contains("NO-RESOLVE") }
-            return ManualRule(kind: .cidr, value: value, action: action,
+            return ManualRule(kind: .cidr, value: value, action: policy(from: 2),
                               noResolve: noResolve, expanded: true)
         case "GEOIP":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
-            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: .geoip, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "GEOSITE":
             guard parts.count >= 2, !parts[1].isEmpty else { return nil }
-            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: action, expanded: true)
+            return ManualRule(kind: .geosite, value: parts[1].lowercased(), action: policy(from: 2),
+                              expanded: true)
         case "MATCH":
-            return ManualRule(kind: .match, value: "", action: action, expanded: true)
+            return ManualRule(kind: .match, value: "", action: policy(from: 1), expanded: true)
         default:
             return nil
         }
@@ -449,7 +467,9 @@ enum RuleParser {
             let line = String(raw).trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
             let rule = try parseLine(line, number: index + 1)
-            let key = "\(rule.kind.rawValue),\(rule.value),\(rule.action)"
+            // 同类型同值只留第一条（从上往下先命中先用）：即使动作不同，
+            // 后面的同值规则也不会被 Xray 命中；去掉它也让 yamabiko 行为一致。
+            let key = "\(rule.kind.rawValue),\(rule.value)"
             if seen.insert(key).inserted { out.append(rule) }
         }
         return out
@@ -608,9 +628,15 @@ enum RuleExpander {
     {
         var out: [ManualRule] = []
         var warnings: [String] = []
-        var seenExpanded = Set<String>()
+        // 同类型同值只留第一条（从上往下先命中先用）：既去掉跨组重复项，
+        // 也让 Xray 与 yamabiko（同后缀后者覆盖前者）对重复规则判定一致。
+        var seenKeys = Set<String>()
         for rule in input {
-            guard rule.kind == .ruleSet else { out.append(rule); continue }
+            guard rule.kind == .ruleSet else {
+                let key = "\(rule.kind.rawValue),\(rule.value)"
+                if seenKeys.insert(key).inserted { out.append(rule) }
+                continue
+            }
             guard let provider = providers.first(where: {
                 $0.name.caseInsensitiveCompare(rule.value) == .orderedSame
             }) else {
@@ -628,7 +654,6 @@ enum RuleExpander {
                 warnings.append("RULE-SET \(provider.name): \(lines.count) 条，超过上限 \(maxPerProvider) 条，已跳过")
                 continue
             }
-            var added = 0
             for line in lines {
                 if out.count >= maxTotal {
                     warnings.append("规则总数超过 \(maxTotal) 条，后面的已忽略")
@@ -636,14 +661,10 @@ enum RuleExpander {
                 }
                 guard let parsed = providerRule(line, behavior: provider.behavior, action: rule.action)
                 else { continue }
-                // 合并后的表之间有重叠(apple/icloud 与全球直连的 mzstatic 等):
-                // 同类同值同动作的展开规则只留第一条, 省扩展内存, 语义不变。
-                let key = "\(parsed.kind.rawValue),\(parsed.value),\(parsed.action)"
-                guard seenExpanded.insert(key).inserted else { continue }
+                let key = "\(parsed.kind.rawValue),\(parsed.value)"
+                guard seenKeys.insert(key).inserted else { continue }
                 out.append(parsed)
-                added += 1
             }
-            _ = added
         }
         return (out, warnings)
     }
@@ -871,13 +892,16 @@ enum LinkCodec {
             node.paths = max(1, min(4, Int(q["paths"] ?? "") ?? 4))
             let look = (q["look"] ?? "").lowercased()
             node.look = ["quic", "tls", "none"].contains(look) ? look : ""
-            // look 节点的伪装域名：核心要求 look 必须带 sni，URI 里没有就直接拒绝整份配置
-            // （"look=quic needs sni"）。之前这里没读 sni，导入后字段是空的。
+            // look 节点的伪装域名：313.43 可留空（自动选 16 个 HTTP/3 站点）；
+            // 官方 313.43 -link 在 look-name 留空时就不带 sni。
             node.sni = q["sni"] ?? q["look-name"] ?? ""
             node.via = q["via"] ?? ""
-            // 310.34 的 ip=：服务端给这个客户端绑定的隧道内地址（形如 10.9.0.5/24）。
-            // 存 params 不加新字段，免得旧版存下的节点 JSON 解不出来整表清空。
-            if let ip = q["ip"], !ip.isEmpty { node.params["ip"] = ip }
+            // 310.34 的 ip=：服务端隧道网段（默认 10.9.0.0/24，客户端默认 10.9.0.2/24）。
+            // 默认网段不再存进节点/链接，只有自定义网段才保留；旧节点里存过的默认值
+            // 由 customNodeIP 在导出时忽略。存 params 不加新字段，免得旧 JSON 解不出来。
+            if let ip = q["ip"], !ip.isEmpty, ip != Node.defaultTunIP, ip != Node.defaultTunHostIP {
+                node.params["ip"] = ip
+            }
             if let also = q["also"], !also.isEmpty { node.params["also"] = also }
             // 313: hello=browser 表示服务端已是 313（浏览器式 hello 双钥匙），
             // 存 params 透传给核心 URI，免得客户端还要多发一轮去试。
@@ -982,9 +1006,21 @@ enum LinkCodec {
 }
 
 extension Node {
+    /// 默认隧道网段与客户端默认地址（与一键脚本 -tun-addr 10.9.0.1/24 对应）。
+    static let defaultTunIP = "10.9.0.0/24"
+    static let defaultTunHostIP = "10.9.0.2/24"
+
+    /// 节点链接/核心 URI 里要写的自定义 ip=；默认 10.9.0.0/24（或 10.9.0.2/24）不写，
+    /// 由客户端/核心默认值承接，避免每个节点重复带同一个字段。
+    var customNodeIP: String? {
+        guard let ip = params["ip"]?.trimmingCharacters(in: .whitespaces), !ip.isEmpty else { return nil }
+        if ip == Node.defaultTunIP || ip == Node.defaultTunHostIP { return nil }
+        return ip
+    }
+
     /// 给 yamabiko 多节点配置用的 URI（nodes = ["tsubasa://…"]）。核心的 URI
-    /// 解析器只认 password / transport / obfs / sni 和 #名字，别的参数它不认，
-    /// 所以不能直接复用 link。
+    /// 解析器只认 password / transport / obfs / sni / look / hello / via 和 #名字，
+    /// 别的参数它不认，所以不能直接复用 link。313.43 的 look=quic 可以不带 sni。
     var tsubasaCoreURI: String {
         let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
         var query: [String] = []
@@ -1009,7 +1045,7 @@ extension Node {
             let value = via.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? via
             query.append("via=\(value)")
         }
-        if let ip = params["ip"], !ip.isEmpty {
+        if let ip = customNodeIP {
             query.append("ip=\(ip.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ip)")
         }
         if let also = params["also"], !also.isEmpty {
@@ -1027,13 +1063,15 @@ extension Node {
         switch type {
         case "tsubasa":
             let credential = password.addingPercentEncoding(withAllowedCharacters: .urlUserAllowed) ?? password
-            // 分享链接字段对齐：x-transport / look / sni / fec / cc / streams / hop。
+            // 分享链接字段对齐 313.43 官方 -link：transport=faketcp-auto / look=quic [+ 可选 sni] 或 obfs=tls / fec / cc / streams / hop / hello；默认隧道网段 10.9.0.0/24 不再写进节点，只有自定义 ip 才带 ip=。
             // paths 是本机客户端参数，不进分享链接（核心 URI 里照样带，见 tsubasaCoreURI）。
-            var out = "tsubasa://\(credential)@\(endpoint)?x-transport=\(transport == "tcp" ? "faketcp" : transport)"
+            let shareTransport = transport == "auto" ? "faketcp-auto" : (transport == "tcp" ? "faketcp" : transport)
+            var out = "tsubasa://\(credential)@\(endpoint)?transport=\(shareTransport)"
             if !look.isEmpty, look != "none" {
                 out += "&look=\(look)"
             } else if obfs { out += "&obfs=tls" }
             if !effectiveSNI.isEmpty { out += "&sni=\(effectiveSNI.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? effectiveSNI)" }
+            if let ip = customNodeIP { out += "&ip=\(ip.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ip)" }
             out += "&fec=\(fec ? 1 : 0)&cc=\(ccMode == "auto" ? "auto" : (cc ? "1" : "0"))&streams=\(streams ? 1 : 0)"
             if !hop.isEmpty { out += "&hop=\(hop)" }
             if helloBrowser { out += "&hello=browser" }

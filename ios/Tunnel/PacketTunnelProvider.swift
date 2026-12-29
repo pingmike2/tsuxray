@@ -1107,10 +1107,13 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         beatCount += 1
         // 启动期心跳里同样只在足迹 >16MB 时释放，不再无条件定期释放。
         if beatCount % 15 == 0 { releaseMemoryIfFootprintHigh() }
-        // 心跳只进 trace（一行追加，很轻）：每秒一行「阶段 + 可用内存 + 真实足迹」，
+        // 启动阶段（watchdog 的 30 秒窗口内）每秒留一行，方便排查卡在哪一步；
+        // 稳定后降为每 15 秒一行：整夜挂着 VPN 时不再每秒写盘、每秒跨 cgo 拉日志。
+        guard !startSettled || beatCount % 15 == 0 else { return }
+        // 心跳只进 trace（一行追加，很轻）：「阶段 + 可用内存 + 真实足迹」，
         // 进程被系统按内存上限杀掉时，这是最后留下的证据。
         tsx_trace(tracePath, "beat「\(phase)」\(seconds)s 可用\(tsx_available_memory() / 1048576)MB 足迹\(tsx_footprint() / 1048576)MB")
-        if mode == "tsubasa" {
+        if mode == "tsubasa", !startSettled {
             let fresh = TsuxrayTsubasaLogs()
             if !fresh.isEmpty {
                 coreLog += fresh
@@ -1133,6 +1136,7 @@ v6.excludedRoutes = serverRoutesV6(in: config)
         heartbeat = timer
     }
 
+    @discardableResult
     private func note(_ text: String?, read: Bool = false) -> String {
         diagnosticsLock.lock()
         defer { diagnosticsLock.unlock() }

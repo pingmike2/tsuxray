@@ -1,0 +1,20 @@
+# TsuXray 在线分流 - 王者荣耀国际服 (Honor of Kings Global)
+# 格式: classical (DOMAIN-SUFFIX/DOMAIN/IP-CIDR,no-resolve/GEOIP；行内 DIRECT 覆盖分组策略)
+# 来源: SarinV/honor-of-kings-rules、fmz200/wool_scripts HonorOfKings.list、v2fly/domain-list-community tencent-games
+# 核心域名: 国际服 sgameglobal.com / 腾讯国际游戏平台 intlgame.com / 官网 honorofkings.com
+# 去重(v13): GEOIP,CN,DIRECT 与全球直连的 GEOIP,CN 重复，已移除（非 HoK 的国内 IP 仍由全球直连/核心 domestic=cn 直连）
+DOMAIN-SUFFIX,sgameglobal.com
+DOMAIN-SUFFIX,intlgame.com
+DOMAIN-SUFFIX,honorofkings.com
+# 腾讯国际发行/账号/充值/GCloud 共享服务（其他腾讯国际游戏也会用到）
+DOMAIN-SUFFIX,levelinfinite.com
+DOMAIN-SUFFIX,proximabeta.com
+DOMAIN-SUFFIX,gcloudcs.com
+DOMAIN-SUFFIX,gcloudsdk.com
+DOMAIN-SUFFIX,gcloudsvcs.com
+DOMAIN-SUFFIX,hkgcloudcs.com
+DOMAIN-SUFFIX,nagcloudcs.com
+DOMAIN-SUFFIX,midasbuy.com
+# IP 段 (no-resolve, 裸 IP 连接也走本组；原表 43.132.55.55/16、183.192.65.101/16 归一化为网络地址)
+IP-CIDR,43.132.0.0/16,no-resolve
+IP-CIDR,183.192.0.0/16,no-resolve

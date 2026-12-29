@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"runtime"
 
+	"github.com/AFK-in-RL/tsubasa/checksum"
 	"github.com/AFK-in-RL/tsubasa/conf"
 )
 
@@ -28,8 +29,8 @@ func adapterMTU(d *conf.Doc, within int) int {
 // tunnel takes, whatever the adapter's MTU: as the system did when that was the
 // adapter's. A TCP connection is told so as it opens; a larger packet that may
 // not be cut is answered as a router with that MTU answers it; one that may is
-// let through, for the link to cut. It is the last router, and sees only what
-// the others leave for the tunnel.
+// let through, for the link to cut. Behind it is onlyAnswers
+// alone, and it sees only what the others leave for the tunnel.
 type fit struct {
 	within int
 	toApp  func([]byte) error
@@ -100,11 +101,7 @@ func clampMSS(pkt []byte, within int) {
 				if at%2 != 0 {
 					a, b = a>>8|a<<8&0xff00, b>>8|b<<8&0xff00
 				}
-				sum := uint32(^binary.BigEndian.Uint16(seg[16:])) + uint32(^uint16(a)) + b
-				for sum > 0xffff {
-					sum = sum&0xffff + sum>>16
-				}
-				binary.BigEndian.PutUint16(seg[16:], ^uint16(sum))
+				binary.BigEndian.PutUint16(seg[16:], checksum.Of(uint32(^binary.BigEndian.Uint16(seg[16:]))+uint32(^uint16(a))+b))
 			}
 			return
 		}
@@ -132,11 +129,11 @@ func tooBig(pkt []byte, within int) []byte {
 		binary.BigEndian.PutUint16(out[2:], uint16(len(out)))
 		copy(out[12:16], pkt[16:20])
 		copy(out[16:20], pkt[12:16])
-		binary.BigEndian.PutUint16(out[10:], onesSum(out[:20], 0))
+		checksum.Header(out)
 		out[20], out[21] = 3, 4
 		binary.BigEndian.PutUint16(out[26:], uint16(within))
 		copy(out[28:], pkt[:ihl+8])
-		binary.BigEndian.PutUint16(out[22:], onesSum(out[20:], 0))
+		binary.BigEndian.PutUint16(out[22:], checksum.Of(0, out[20:]))
 		return out
 	case len(pkt) >= 48 && pkt[0]>>4 == 6:
 		if pkt[24] == 0xff || pkt[6] == 58 && pkt[40] < 128 {
@@ -152,22 +149,8 @@ func tooBig(pkt []byte, within int) []byte {
 		binary.BigEndian.PutUint32(out[44:], uint32(within))
 		copy(out[48:], quote)
 		// Over the addresses, the length and the next header too.
-		binary.BigEndian.PutUint16(out[42:], onesSum(out[8:], uint32(8+len(quote))+58))
+		binary.BigEndian.PutUint16(out[42:], checksum.Of(uint32(8+len(quote))+58, out[8:]))
 		return out
 	}
 	return nil
-}
-
-// onesSum is the Internet checksum of b, begun from sum.
-func onesSum(b []byte, sum uint32) uint16 {
-	for ; len(b) >= 2; b = b[2:] {
-		sum += uint32(b[0])<<8 | uint32(b[1])
-	}
-	if len(b) == 1 {
-		sum += uint32(b[0]) << 8
-	}
-	for sum > 0xffff {
-		sum = sum&0xffff + sum>>16
-	}
-	return ^uint16(sum)
 }

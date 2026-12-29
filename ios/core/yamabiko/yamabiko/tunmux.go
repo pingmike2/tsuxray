@@ -129,25 +129,30 @@ func (m *tunMux) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		p := m.portFor(pkt, time.Now())
-		if p == nil {
-			continue // no client yet
-		}
-		var bp *[]byte
-		if len(pkt) <= muxBufSize {
-			bp = m.pool.Get().(*[]byte)
-			*bp = append((*bp)[:0], pkt...)
-		} else {
-			b := append([]byte(nil), pkt...)
-			bp = &b
-		}
-		select {
-		case p.in <- bp:
-		default: // the client is not keeping up: dropped, as a full queue would
-			m.put(bp)
-		}
+		m.send(pkt)
 	}
 	return ctx.Err()
+}
+
+// send has pkt go by the client that carries what it is of.
+func (m *tunMux) send(pkt []byte) {
+	p := m.portFor(pkt, time.Now())
+	if p == nil {
+		return // no client yet
+	}
+	var bp *[]byte
+	if len(pkt) <= muxBufSize {
+		bp = m.pool.Get().(*[]byte)
+		*bp = append((*bp)[:0], pkt...)
+	} else {
+		b := append([]byte(nil), pkt...)
+		bp = &b
+	}
+	select {
+	case p.in <- bp:
+	default: // the client is not keeping up: dropped, as a full queue would
+		m.put(bp)
+	}
 }
 
 func (m *tunMux) put(bp *[]byte) {
@@ -183,8 +188,8 @@ func (m *tunMux) portFor(pkt []byte, now time.Time) *tunPort {
 		return e.port
 	}
 	// A new connection, or one whose client has been retired. The placer is
-	// asked outside the lock: it has locks of its own. Only Run calls portFor,
-	// so nobody places the same connection meanwhile.
+	// asked outside the lock: it has locks of its own. Of what was held up on its
+	// way (names.Packets) another may be placed meanwhile, and is put where this is.
 	m.mu.Unlock()
 	p := m.placed(place, pkt)
 	if p == nil {

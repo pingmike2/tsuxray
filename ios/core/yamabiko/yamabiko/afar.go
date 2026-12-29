@@ -40,7 +40,7 @@ import (
 // for its end, after which nobody would reach it.
 func keeps(control http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/quit" || r.URL.Path == "/service" {
+		if slices.Contains([]string{"/quit", "/service", "/take"}, r.URL.Path) {
 			http.Error(w, "not from another machine", http.StatusForbidden)
 			return
 		}
