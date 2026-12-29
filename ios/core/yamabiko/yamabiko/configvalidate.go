@@ -93,7 +93,7 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		"calibrate", "pmtu", "verbose", "reorder",
 		"fec.enabled", "fec.harq", "cc.enabled", "cc.compete", "obfs.enabled",
 		"route.china-direct", "apps.enabled", "names.enabled", "names.auto", "names.remember",
-		"streams.tcp", "streams.udp", "streams.http3", "gateway.enabled",
+		"streams.tcp", "streams.udp", "streams.http3", "let-in", "gateway.enabled",
 	} {
 		if _, err := docBool(d, key); err != nil {
 			return err
@@ -120,9 +120,6 @@ func validateYamabikoDoc(d *conf.Doc) error {
 		Obfs: d.Bool("obfs.enabled", false), ObfsPrefix: d.Str("obfs.prefix", ""),
 		Look: configLook(d), LookName: configLookName(d),
 		Transport: relayTransportForYamabiko(tp),
-	}
-	if cfg.Look != "" && cfg.LookName == "" {
-		return fmt.Errorf("look = %q needs look-name, the server name to ask for", cfg.Look)
 	}
 	// A look is the browser's way of opening a connection over the transport in
 	// use: QUIC over UDP, TLS under TCP headers.

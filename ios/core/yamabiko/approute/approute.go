@@ -250,6 +250,12 @@ func NewRouter(p *Policy, m procmatch.Matcher) *Router {
 	return &Router{policy: p, match: m, now: time.Now, cache: make(map[Tuple]*list.Element)}
 }
 
+// Has says whether a rule about addresses has addr.
+func (r *Router) Has(addr netip.Addr) bool {
+	_, ok := r.policy.MatchIP(addr)
+	return ok
+}
+
 // Decide classifies a flow by its 5-tuple, caching the result. The owning app
 // is matched on the SOURCE endpoint — the local application's IP:port.
 func (r *Router) Decide(t Tuple) Decision {

@@ -5,6 +5,7 @@ package yamabiko
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/link"
 	"github.com/AFK-in-RL/tsubasa/metrics"
 	"github.com/AFK-in-RL/tsubasa/netstack"
 	"github.com/AFK-in-RL/tsubasa/news"
@@ -134,7 +136,7 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 		return err
 	}
 	cfg.Transport = relayTransportForYamabiko(tp)
-	client := relay.NewPacketClient(app, addrs, cfg, doc.Dur("keepalive", 15*time.Second))
+	client := relay.NewPacketClient(app, addrs, cfg, doc.Dur("keepalive", defaultKeepalive))
 	var changed <-chan struct{} // from here on, for it may be long until the exit answers
 	if cfgPath != "" {
 		changed = conf.Changes(ctx, cfgPath)
@@ -142,13 +144,28 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 	// The control plane answers before the first session is up, and says
 	// which exit is waited for.
 	view := newFlowsView()
-	seen := &firstSession{Client: client, exits: exitNames, view: view}
+	eff := newEffect(doc)
+	seen := &firstSession{Client: client, exits: exitNames, view: view, effect: eff}
+	verbose := cfg.Logger != nil && !doc.Bool("verbose", false) // it was asked for beside the file
+	eff.has(func(d *conf.Doc) error {
+		pre, err := prepare(d, verbose)
+		if err != nil {
+			return err
+		}
+		if fmt.Sprint(pre.exitNames, pre.addrs, configPassword(d)) != fmt.Sprint(exitNames, addrs, configPassword(doc)) {
+			return errAtStart
+		}
+		seen.goBy(ctx, pre.cfg, d.Dur("keepalive", defaultKeepalive))
+		return nil
+	}, append(served, spoken...)...)
+	eff.has(func(*conf.Doc) error { return nil }, ofAccess...)
+	eff.has(func(*conf.Doc) error { return nil }, ofNoProxy...)
 	if addr := controlOf(doc); addr != "" {
 		controlExits := exitNames
 		if n := client.ServerCount(); n >= 0 && n < len(controlExits) {
 			controlExits = controlExits[:n]
 		}
-		stopControl, where, err := runControl(addr, seen, controlExits, cfgPath, nil, nil, nil, stop)
+		stopControl, where, err := runControl(addr, seen, controlExits, cfgPath, nil, nil, stop)
 		if err != nil {
 			return errors.New("control plane: " + err.Error())
 		}
@@ -156,6 +173,9 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 		log.Printf("yamabiko: control plane at %s", where)
 	}
 	if err := client.Start(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil // told to stop first
+		}
 		return err
 	}
 	seen.up.Store(true)
@@ -166,16 +186,24 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 	}
 	defer ln.Close()
 	socksDone := make(chan error, 1)
-	dialer := streamDialer{fallback: ns}
-	if doc.Bool("streams.udp", false) {
-		dialer.udp = client // SOCKS5 UDP as datagrams on streams, when the config says so
-	}
-	if doc.Bool("streams.tcp", true) {
-		dialer.streams = client
-		if client.StreamsAvailable() {
-			log.Printf("yamabiko: the exit takes streams: proxied TCP ends here and the exit opens the connection")
+	var by atomic.Pointer[streamDialer]
+	_ = eff.begin(func(d *conf.Doc) error {
+		dialer := streamDialer{fallback: ns}
+		if d.Bool("streams.udp", false) {
+			dialer.udp = client // SOCKS5 UDP as datagrams on streams, when the config says so
 		}
-	}
+		if d.Bool("streams.tcp", true) {
+			dialer.streams = client
+			if client.StreamsAvailable() {
+				log.Printf("yamabiko: the exit takes streams: proxied TCP ends here and the exit opens the connection")
+			}
+		}
+		by.Store(&dialer)
+		return nil
+	}, "streams_tcp", "streams_udp")
+	dialer := dialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return by.Load().DialContext(ctx, network, addr)
+	})
 	access, err := socksAccess(doc)
 	if err != nil {
 		return err
@@ -194,14 +222,12 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 	go watchSocksAccess(ctx, changed, cfgPath, inbound, socksAddr)
 	log.Printf("yamabiko: SOCKS5/HTTP inbound on %s -> tsubasa exit %s (system-proxy mode, no TUN); serves %s", socksAddr, addrs[client.ActiveServer()], describeSocksAccess(socksAddr, access))
 
-	if addr := strings.TrimSpace(doc.Str("metrics", "")); addr != "" {
-		stopMetrics, err := metrics.Serve(addr, client.Stats, client.Hops)
-		if err != nil {
-			return errors.New("metrics: " + err.Error())
-		}
-		defer stopMetrics()
-		log.Printf("yamabiko: metrics at http://%s/", addr)
+	setMetrics, endMetrics := serveMetrics(client.Stats, client.Hops)
+	defer endMetrics()
+	if err := eff.begin(setMetrics, "metrics"); err != nil {
+		return err
 	}
+	defer eff.end()
 	select {
 	case <-ctx.Done():
 		waitWires(client)
@@ -214,13 +240,72 @@ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs
 	}
 }
 
+// serveMetrics is the part of a run that answers at [metrics].
+func serveMetrics(stats func() relay.Stats, hops func() []link.HopStatus) (set func(*conf.Doc) error, end func()) {
+	return renewed(func(d *conf.Doc) (func(), error) {
+		addr := strings.TrimSpace(d.Str("metrics", ""))
+		if addr == "" {
+			return nil, nil
+		}
+		undo, err := metrics.Serve(addr, stats, hops)
+		if err != nil {
+			return nil, fmt.Errorf("metrics: %v", err)
+		}
+		log.Printf("yamabiko: metrics at http://%s/ (Prometheus at /metrics)", addr)
+		return undo, nil
+	})
+}
+
 // firstSession is a proxy's client as the control plane sees it: until its
 // first session is up it is waiting for an exit.
 type firstSession struct {
 	*relay.Client
-	exits []string
-	up    atomic.Bool
-	view  *flowsView
+	exits  []string
+	up     atomic.Bool
+	view   *flowsView
+	effect *effect
+
+	last   func() // gives up what goBy has begun
+	behind atomic.Pointer[string]
+}
+
+func (f *firstSession) inEffect() *effect { return f.effect }
+
+// goBy has the client go by cfg: from when the exit answers to that, which it may be set to later.
+func (f *firstSession) goBy(ctx context.Context, cfg relay.Config, keepalive time.Duration) {
+	if f.last != nil {
+		f.last()
+	}
+	ctx, f.last = context.WithCancel(ctx)
+	f.behind.Store(nil)
+	go func() {
+		for wait := time.Second; ctx.Err() == nil; wait = min(2*wait, liveRetryMax) {
+			err := f.Take(cfg, keepalive)
+			if ctx.Err() != nil {
+				return
+			}
+			var why *string
+			if err != nil {
+				why = new(err.Error())
+			}
+			f.behind.Store(why)
+			if sessionNews.Tell(); err == nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(wait):
+			}
+		}
+	}()
+}
+
+// Behind says why the client goes on as before, and not as it is set.
+func (f *firstSession) Behind() string {
+	if why := f.behind.Load(); why != nil {
+		return *why
+	}
+	return ""
 }
 
 // Flows is what is under way (flowsView).

@@ -2,7 +2,11 @@
 
 package yamabiko
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/AFK-in-RL/tsubasa/checksum"
+)
 
 // noHTTP3 answers the packet that opens an HTTP/3 connection as a site without a version
 // of QUIC that its client speaks does (Version Negotiation, RFC 9000, 17.2.1): the client
@@ -60,16 +64,12 @@ func noHTTP3(pkt []byte) []byte {
 		binary.BigEndian.PutUint16(b[4:], uint16(n))
 	} else {
 		binary.BigEndian.PutUint16(b[2:], uint16(len(b)))
-		binary.BigEndian.PutUint16(b[10:], onesSum(b[:20], 0))
+		checksum.Header(b)
 	}
 	addrs := 8 // both addresses lie right before the datagram, as its checksum has them
 	if at == 40 {
 		addrs = 32
 	}
-	sum := onesSum(b[at-addrs:], uint32(n)+17)
-	if sum == 0 {
-		sum = 0xffff
-	}
-	binary.BigEndian.PutUint16(b[at+6:], sum)
+	binary.BigEndian.PutUint16(b[at+6:], checksum.UDP(uint32(n)+17, b[at-addrs:]))
 	return b
 }

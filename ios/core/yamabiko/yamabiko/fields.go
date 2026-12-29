@@ -51,6 +51,7 @@ type cfgFields struct {
 	TunAddr     string         `json:"tun_addr"`
 	Tun         string         `json:"tun"`
 	TunMTU      int            `json:"tun_mtu"`
+	LetIn       *bool          `json:"let_in,omitempty"` // what begins at the server's side may come in
 	MTU         int            `json:"mtu"`
 	MaxRate     string         `json:"max_rate"`    // the uplink's speed, as 30M: what the streams yamabiko sends keep under
 	ConnWindow  string         `json:"conn_window"` // as 32M: how far downloads run ahead of what is read, all together
@@ -75,7 +76,8 @@ type cfgFields struct {
 	ObfsEnabled bool           `json:"obfs_enabled"`
 	ObfsPrefix  string         `json:"obfs_prefix"`
 	Look        string         `json:"look"`      // "none", "quic" or "tls"
-	LookName    string         `json:"look_name"` // the server name the look asks for
+	LookName    string         `json:"look_name"` // the server name the look asks for; "": chosen
+	LookCut     []string       `json:"look_cut"`  // to read: the names that are cut off on the way, and not asked for
 	Domestic    string         `json:"domestic"`  // route.domestic: a country's code, or "none"
 	Direct      []string       `json:"direct"`
 	RouteRules  []string       `json:"route_rules"`
@@ -93,12 +95,12 @@ type cfgFields struct {
 	RouteRefresh string `json:"route_refresh,omitempty"`
 	// RouteDefaultLane is route.default-lane (TsuXray local patch): MATCH fallback lane.
 	RouteDefaultLane string `json:"route_default_lane,omitempty"`
-	Control      string `json:"control"`
-	Metrics      string `json:"metrics"`
-	Reorder      bool   `json:"reorder"`
-	ReorderHold  string `json:"reorder_hold"`  // as 40ms: how long a missing datagram is waited for
-	ReorderDepth int    `json:"reorder_depth"` // how many datagrams ahead of a missing one are held
-	Paths        int    `json:"paths"`
+	Control          string `json:"control"`
+	Metrics          string `json:"metrics"`
+	Reorder          bool   `json:"reorder"`
+	ReorderHold      string `json:"reorder_hold"`  // as 40ms: how long a missing datagram is waited for
+	ReorderDepth     int    `json:"reorder_depth"` // how many datagrams ahead of a missing one are held
+	Paths            int    `json:"paths"`
 	// Per-app routing (model B). AppsEnabled turns the per-flow router on;
 	// AppsSmartDNS is the overseas resolver smart-bucket DNS is steered to. The
 	// three buckets hold exe names: direct = bypass tunnel; smart = overseas DNS
@@ -114,6 +116,7 @@ type cfgFields struct {
 	NamesEnabled  *bool    `json:"names_enabled,omitempty"`
 	NamesAuto     *bool    `json:"names_auto,omitempty"`
 	NamesRemember *bool    `json:"names_remember,omitempty"`
+	NamesAtOnce   *bool    `json:"names_at_once,omitempty"`
 	NamesDomestic []string `json:"names_domestic,omitempty"`
 	NamesProbe    []string `json:"names_probe,omitempty"`
 	NamesSubnet   string   `json:"names_subnet,omitempty"`
@@ -173,75 +176,77 @@ func fieldsFromDoc(d *conf.Doc) cfgFields {
 			RouteRefresh:  listsEvery.String(),
 			Countries:     countries.Codes(),
 		},
-		Active:         d.Str("active", ""),
-		TunAddr:        d.Str("tun-addr", ""),
-		Tun:            d.Str("tun", "yamabiko0"),
-		TunMTU:         tunMTU(d),
-		MTU:            d.Int("mtu", 1452),
-		MaxRate:        d.Str("max-rate", ""),
-		ConnWindow:     d.Str("conn-window", ""),
-		Transport:      configTransport(d),
-		Mode:           d.Str("mode", ""),
-		SocksListen:    d.Str("socks-listen", ""),
-		Window:         d.Str("window", "auto"),
-		Policy:         d.Str("policy", "auto"),
-		Calibrate:      d.Bool("calibrate", true),
-		PMTU:           d.Bool("pmtu", true),
-		Keepalive:      d.Str("keepalive", "15s"),
-		Hop:            d.Str("hop", ""),
-		Report:         d.Str("report", ""),
-		Autotune:       d.Str("autotune", ""),
-		Verbose:        d.Bool("verbose", false),
-		FECEnabled:     d.Bool("fec.enabled", false),
-		FECGen:         d.Int("fec.gen", 16),
-		FECMin:         d.Int("fec.min", 0),
-		FECTarget:      d.Float("fec.target", 0),
-		FECHARQ:        d.Bool("fec.harq", true),
-		CCEnabled:      d.Bool("cc.enabled", false),
-		ObfsEnabled:    d.Bool("obfs.enabled", false),
-		ObfsPrefix:     d.Str("obfs.prefix", ""),
-		Look:           lookField(d),
-		LookName:       strings.TrimSpace(d.Str("look-name", "")),
-		Domestic:       home,
-		Direct:         d.Strs("route.direct"),
-		RouteRules:     d.Strs("route.rules"),
-		RouteIPv6:      d.Str("route.ipv6", routeIPv6Block),
-		RouteSplit:     d.Str("route.split", ""),
-		RouteRefresh:   d.Str("route.refresh", ""),
+		Active:           d.Str("active", ""),
+		TunAddr:          d.Str("tun-addr", ""),
+		LetIn:            boolField(d, "let-in"),
+		Tun:              d.Str("tun", "yamabiko0"),
+		TunMTU:           tunMTU(d),
+		MTU:              d.Int("mtu", 1452),
+		MaxRate:          d.Str("max-rate", ""),
+		ConnWindow:       d.Str("conn-window", ""),
+		Transport:        configTransport(d),
+		Mode:             d.Str("mode", ""),
+		SocksListen:      d.Str("socks-listen", ""),
+		Window:           d.Str("window", "auto"),
+		Policy:           d.Str("policy", "auto"),
+		Calibrate:        d.Bool("calibrate", true),
+		PMTU:             d.Bool("pmtu", true),
+		Keepalive:        d.Str("keepalive", "15s"),
+		Hop:              d.Str("hop", ""),
+		Report:           d.Str("report", ""),
+		Autotune:         d.Str("autotune", ""),
+		Verbose:          d.Bool("verbose", false),
+		FECEnabled:       d.Bool("fec.enabled", false),
+		FECGen:           d.Int("fec.gen", 16),
+		FECMin:           d.Int("fec.min", 0),
+		FECTarget:        d.Float("fec.target", 0),
+		FECHARQ:          d.Bool("fec.harq", true),
+		CCEnabled:        d.Bool("cc.enabled", false),
+		ObfsEnabled:      d.Bool("obfs.enabled", false),
+		ObfsPrefix:       d.Str("obfs.prefix", ""),
+		Look:             lookField(d),
+		LookName:         strings.TrimSpace(d.Str("look-name", "")),
+		Domestic:         home,
+		Direct:           d.Strs("route.direct"),
+		RouteRules:       d.Strs("route.rules"),
+		RouteIPv6:        d.Str("route.ipv6", routeIPv6Block),
+		RouteSplit:       d.Str("route.split", ""),
+		RouteRefresh:     d.Str("route.refresh", ""),
 		RouteDefaultLane: d.Str("route.default-lane", ""),
-		DNS:            dnsField(d),
-		Control:        d.Str("control", ""),
-		Metrics:        d.Str("metrics", ""),
-		Reorder:        d.Bool("reorder", true),
-		ReorderHold:    d.Str("reorder-hold", ""),
-		ReorderDepth:   d.Int("reorder-depth", 0),
-		Paths:          d.Int("paths", 1),
-		AppsEnabled:    d.Bool("apps.enabled", false),
-		AppsSmartDNS:   d.Str("apps.smart-dns", "1.1.1.1"),
-		AppsDirect:     d.Strs("apps.direct"),
-		AppsSmart:      d.Strs("apps.smart"),
-		AppsProxy:      d.Strs("apps.proxy"),
-		NamesEnabled:   boolField(d, "names.enabled"),
-		NamesAuto:      boolField(d, "names.auto"),
-		NamesRemember:  boolField(d, "names.remember"),
-		NamesDomestic:  strsField(d, "names.domestic"),
-		NamesProbe:     strsField(d, "names.probe"),
-		NamesSubnet:    d.Str("names.subnet", ""),
-		NamesStale:     d.Str("names.serve-stale", ""),
-		StreamsTCP:     boolField(d, "streams.tcp"),
-		StreamsUDP:     boolField(d, "streams.udp"),
-		StreamsH3:      boolField(d, "streams.http3"),
-		SocksAllow:     strsField(d, "socks.allow"),
-		SocksNoKey:     strsField(d, "socks.no-key"),
-		GatewayEnabled: boolField(d, "gateway.enabled"),
-		GatewayLAN:     strsField(d, "gateway.lan"),
-		MeshDir:        d.Str("mesh.dir", ""),
-		MeshFind:       boolField(d, "mesh.find"),
-		SubURL:         d.Str("subscription.url", ""),
-		SubUpdated:     d.Str("subscription.updated", ""),
-		SubNodes:       d.Strs("subscription.nodes"),
-		SocksKeys:      socksKeys(d),
-		Lanes:          lanesField(d),
+		DNS:              dnsField(d),
+		Control:          d.Str("control", ""),
+		Metrics:          d.Str("metrics", ""),
+		Reorder:          d.Bool("reorder", true),
+		ReorderHold:      d.Str("reorder-hold", ""),
+		ReorderDepth:     d.Int("reorder-depth", 0),
+		Paths:            d.Int("paths", 1),
+		AppsEnabled:      d.Bool("apps.enabled", false),
+		AppsSmartDNS:     d.Str("apps.smart-dns", "1.1.1.1"),
+		AppsDirect:       d.Strs("apps.direct"),
+		AppsSmart:        d.Strs("apps.smart"),
+		AppsProxy:        d.Strs("apps.proxy"),
+		NamesEnabled:     boolField(d, "names.enabled"),
+		NamesAuto:        boolField(d, "names.auto"),
+		NamesRemember:    boolField(d, "names.remember"),
+		NamesAtOnce:      boolField(d, "names.at-once"),
+		NamesDomestic:    strsField(d, "names.domestic"),
+		NamesProbe:       strsField(d, "names.probe"),
+		NamesSubnet:      d.Str("names.subnet", ""),
+		NamesStale:       d.Str("names.serve-stale", ""),
+		StreamsTCP:       boolField(d, "streams.tcp"),
+		StreamsUDP:       boolField(d, "streams.udp"),
+		StreamsH3:        boolField(d, "streams.http3"),
+		SocksAllow:       strsField(d, "socks.allow"),
+		SocksNoKey:       strsField(d, "socks.no-key"),
+		GatewayEnabled:   boolField(d, "gateway.enabled"),
+		GatewayLAN:       strsField(d, "gateway.lan"),
+		MeshDir:          d.Str("mesh.dir", ""),
+		MeshFind:         boolField(d, "mesh.find"),
+		SubURL:           d.Str("subscription.url", ""),
+		SubUpdated:       d.Str("subscription.updated", ""),
+		SubNodes:         d.Strs("subscription.nodes"),
+		SocksKeys:        socksKeys(d),
+		Lanes:            lanesField(d),
 	}
 }
 
@@ -376,6 +381,9 @@ func composeTOML(f cfgFields, password string) string {
 		fmt.Fprintf(&b, "active = %s\n", q(f.Active))
 	}
 	fmt.Fprintf(&b, "tun-addr = %s\n", q(f.TunAddr))
+	if f.LetIn != nil {
+		fmt.Fprintf(&b, "let-in = %v\n", *f.LetIn)
+	}
 	fmt.Fprintf(&b, "tun      = %s\n", q(f.Tun))
 	fmt.Fprintf(&b, "tun-mtu  = %d\n", f.TunMTU)
 	fmt.Fprintf(&b, "mtu      = %d\n", f.MTU)
@@ -478,7 +486,7 @@ func composeTOML(f cfgFields, password string) string {
 	}
 	fmt.Fprintf(&b, "\n[apps]\nenabled = %v\nsmart-dns = %s\ndirect = %s\nsmart = %s\nproxy = %s\n",
 		f.AppsEnabled, q(smartDNS), arr(f.AppsDirect), arr(f.AppsSmart), arr(f.AppsProxy))
-	if f.NamesEnabled != nil || f.NamesAuto != nil || f.NamesRemember != nil || f.NamesDomestic != nil || f.NamesProbe != nil || strings.TrimSpace(f.NamesSubnet) != "" || strings.TrimSpace(f.NamesStale) != "" {
+	if f.NamesEnabled != nil || f.NamesAuto != nil || f.NamesRemember != nil || f.NamesAtOnce != nil || f.NamesDomestic != nil || f.NamesProbe != nil || strings.TrimSpace(f.NamesSubnet) != "" || strings.TrimSpace(f.NamesStale) != "" {
 		b.WriteString("\n[names]\n")
 		if f.NamesEnabled != nil {
 			fmt.Fprintf(&b, "enabled = %v\n", *f.NamesEnabled)
@@ -488,6 +496,9 @@ func composeTOML(f cfgFields, password string) string {
 		}
 		if f.NamesRemember != nil {
 			fmt.Fprintf(&b, "remember = %v\n", *f.NamesRemember)
+		}
+		if f.NamesAtOnce != nil {
+			fmt.Fprintf(&b, "at-once = %v\n", *f.NamesAtOnce)
 		}
 		if f.NamesDomestic != nil {
 			fmt.Fprintf(&b, "domestic = %s\n", arr(f.NamesDomestic))

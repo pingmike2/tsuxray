@@ -36,7 +36,7 @@ struct RulesView: View {
 
             Section(
                 header: Text("在线规则（Clash rule-providers）"),
-                footer: Text("连接时自动更新（失败用本地缓存），也可点上面手动拉取。单条上限 \(RuleExpander.maxPerProvider) 条、总数 \(RuleExpander.maxTotal) 条（扩展内存有限）。")
+                footer: Text("连接时自动更新（失败用本地缓存），也可点上面手动拉取。单条上限 \(RuleExpander.maxPerProvider) 条、总数 \(RuleExpander.maxTotal) 条（扩展内存有限）。classical 规则行可写 DIRECT / PROXY / REJECT 覆盖分组策略（如 GEOIP,CN,DIRECT）。")
             ) {
                 ForEach(state.settings.providers) { provider in
                     Button {

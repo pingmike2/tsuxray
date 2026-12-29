@@ -154,3 +154,9 @@ IP-CIDR6,fc00::/7,no-resolve
 IP-CIDR6,fe80::/10,no-resolve
 IP-CIDR6,ff00::/8,no-resolve
 GEOSITE,cn
+# 自定义域
+DOMAIN-SUFFIX,666291.xyz
+DOMAIN-SUFFIX,333291.xyz
+DOMAIN-SUFFIX,muoua.top
+DOMAIN-SUFFIX,wogg.net
+DOMAIN-SUFFIX,888484.xyz

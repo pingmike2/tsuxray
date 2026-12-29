@@ -210,19 +210,49 @@ func TunnelLastError() string {
 // as a local program asks yamabiko's control address: method and target are
 // those of the request ("GET", "/status"; "POST", "/switch?exit=NAME";
 // "POST", "/switch?exit=NAME&lane=LANE"; "GET", "/names"), body its body. No
-// port is opened for this. The answer is JSON: {"status": the HTTP status,
-// "body": the answer's body as text}; with no tunnel running the status is
-// 503.
-func TunnelControl(method, target, body string) string {
+// port is opened for this. With no tunnel running the status is 503.
+func TunnelControl(method, target, body string) *Answer {
 	tunnel.Lock()
 	run := tunnel.run
 	tunnel.Unlock()
-	status, answer := 503, []byte("no tunnel is running")
-	if run != nil {
-		status, answer = run.Control(method, target, []byte(body))
+	if run == nil {
+		return &Answer{503, []byte("no tunnel is running")}
 	}
-	b, _ := json.Marshal(map[string]any{"status": status, "body": string(answer)})
-	return string(b)
+	return answerOf(run, method, target, body)
+}
+
+// Answer is what was answered: the HTTP status, and the body.
+type Answer struct {
+	Status int
+	Body   []byte
+}
+
+func answerOf(of *yamabiko.Tunnel, method, target, body string) *Answer {
+	status, answer := of.Control(method, target, []byte(body))
+	return &Answer{status, answer}
+}
+
+var settings struct {
+	sync.Mutex
+	path string
+	of   *yamabiko.Tunnel
+}
+
+// Settings asks about the configuration that the application keeps in the file at path, or has it
+// changed, as TunnelControl asks a tunnel: "/config", "/config/fields" (what a form has), "/subscription",
+// "/nodes" (each server tried), "/switch?exit=NAME" and "&lane=LANE" (what is chosen for the next start),
+// and "/qr". It is answered in the calling process, with a tunnel running in another or none: it derives
+// the keys of the passwords, which a VPN service has not the memory for. One that runs is given what has
+// changed by TunnelControl("POST", "/take", the configuration), and the keys before that (PrimeKeys); what
+// that says is what of it waits for the next start, as "settings" of "/status" does.
+func Settings(path, method, target, body string) *Answer {
+	settings.Lock()
+	if settings.of == nil || settings.path != path {
+		settings.path, settings.of = path, yamabiko.Settings(path)
+	}
+	of := settings.of
+	settings.Unlock()
+	return answerOf(of, method, target, body)
 }
 
 // FirstConfig is a configuration made from what a person has pasted: the links of

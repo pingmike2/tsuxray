@@ -3,8 +3,10 @@ module github.com/pingmike2/tsuxray/ios/core
 go 1.27.5
 
 require (
-	github.com/AFK-in-RL/tsubasa v1.313.6-0.20261227080004-14fe23b6c97e
-	github.com/sagernet/gvisor v0.0.0-20250811.0-sing-box-mod.1
+	// vendored 313.43 (see docs/ios.md)
+	// yamabiko vendored at
+	// v313.43. See replace below.
+	github.com/AFK-in-RL/tsubasa v1.313.43
 	github.com/xtls/libxray v1.261222.0
 	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
@@ -41,6 +43,7 @@ require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/refraction-networking/utls v1.8.3-0.20261108164504-a13c59ffe98b // indirect
 	github.com/robfig/cron/v3 v3.0.1 // indirect
+	github.com/sagernet/gvisor v0.0.0-20260727.0-sing-box-mod.3 // indirect
 	github.com/vishvananda/netlink v1.3.1 // indirect
 	github.com/vishvananda/netns v0.0.5 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
@@ -67,3 +70,5 @@ require (
 	layeh.com/gopher-luar v1.0.11 // indirect
 	lukechampine.com/blake3 v1.5.3 // indirect
 )
+
+replace github.com/AFK-in-RL/tsubasa => ./tsubasa

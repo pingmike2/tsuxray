@@ -57,7 +57,8 @@ final class AppState: ObservableObject {
         // build62/v9: IP检测 / 节点选择已去掉，旧的同名在线组一并移除
         // build64/v10: 漏网之鱼兜底组去掉，未命中走首页节点，同名组移除
         // build67/v11: 谷歌FCM去掉（iOS 推送走 APNs），同名组移除
-        groups.removeAll { $0.name == "IP检测" || $0.name == "节点选择" || $0.name == "漏网之鱼" || $0.name == "谷歌FCM" }
+        // build73/v13: Antigravity 分组去掉，同名组移除
+        groups.removeAll { $0.name == "IP检测" || $0.name == "节点选择" || $0.name == "漏网之鱼" || $0.name == "谷歌FCM" || $0.name == "Antigravity" }
         for name in OnlineRuleGroups.selectableNames
         where !groups.contains(where: { $0.name == name }) {
             groups.append(NodeGroup(name: name, nodeIDs: nodes.map(\.id),

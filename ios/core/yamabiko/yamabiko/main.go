@@ -21,6 +21,7 @@ package yamabiko
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,20 +36,15 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/AFK-in-RL/tsubasa/anew"
 	"github.com/AFK-in-RL/tsubasa/conf"
-	"github.com/AFK-in-RL/tsubasa/metrics"
 	"github.com/AFK-in-RL/tsubasa/netcfg"
 	"github.com/AFK-in-RL/tsubasa/netstack"
-	"github.com/AFK-in-RL/tsubasa/procmatch"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/subscribe"
 	"github.com/AFK-in-RL/tsubasa/tun"
 	"github.com/AFK-in-RL/tsubasa/version"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/appengine"
-	"github.com/pingmike2/tsuxray/ios/core/yamabiko/approute"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/flows"
 	"github.com/pingmike2/tsuxray/ios/core/yamabiko/names"
 )
@@ -66,15 +62,15 @@ var knownKeys = map[string]bool{
 	"cc.compete":   true, // read and not used: the panel wrote it into every file, until the rate control that had it was replaced
 	"obfs.enabled": true, "obfs.prefix": true,
 	"look": true, "look-name": true,
-	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true, "route.default-lane": true, // TsuXray local patch: MATCH fallback lane 
+	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.ipv6": true, "route.split": true, "route.default-lane": true, // TsuXray local patch: MATCH fallback lane
 	"dns":          true,
 	"apps.enabled": true, "apps.smart-dns": true,
 	"apps.direct": true, "apps.smart": true, "apps.proxy": true,
 	"transport": true, "tcp-sni": true, "tcp-insecure": true, // the last two of the TCP channel that is gone: passed over
-	"mode": true, "socks-listen": true, "reorder": true, "reorder-hold": true, "reorder-depth": true, "paths": true,
+	"mode": true, "let-in": true, "socks-listen": true, "reorder": true, "reorder-hold": true, "reorder-depth": true, "paths": true,
 	"subscription.url": true, "subscription.updated": true, "subscription.nodes": true,
 	"names.enabled": true, "names.auto": true, "names.domestic": true, "names.probe": true, "names.subnet": true,
-	"names.remember": true, "names.serve-stale": true,
+	"names.remember": true, "names.serve-stale": true, "names.at-once": true,
 	"streams.tcp": true, "streams.udp": true, "streams.http3": true,
 	"socks.allow": true, "socks.no-key": true, // and socks-keys.<device>, lanes.<lane>
 	"gateway.enabled": true, "gateway.lan": true, "mesh.dir": true, "mesh.find": true,
@@ -92,6 +88,7 @@ type prepared struct {
 	activeNode      subscribe.Node
 	haveNode        bool
 	activeNodeBuild nodeBuild
+	active          string // the exit to begin with, by name; "": none
 }
 
 // sendBufferFor is how many bytes a stream may hold unsent in a process whose
@@ -229,7 +226,7 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 		BlockIPv6: blockIPv6(doc),
 		Transport: relayTransportForYamabiko(tp),
 		Autotune:  doc.Dur("autotune", 0), Report: doc.Dur("report", 0),
-		News: &sessionNews, Hellos: &hellos,
+		News: &sessionNews, Hellos: &hellos, Sites: &sites,
 	}
 	cfg.Measure = cfg.CC || cfg.Autotune > 0 || cfg.Report > 0
 	// A process told how much memory to keep within holds less of what its
@@ -261,7 +258,6 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 	tunName := doc.Str("tun", "yamabiko0")
 	if proxyListen(doc) == "" {
 		cfg.Control = wireControl(tunName)
-		probeControl = cfg.Control
 	}
 	activeNode, haveNode := pickNode(nodes, configActive(doc))
 	if len(nodes) > 0 && !haveNode {
@@ -286,8 +282,16 @@ func prepare(doc *conf.Doc, verbose bool) (*prepared, error) {
 		return nil, err
 	}
 
+	active := strings.TrimSpace(doc.Str("active", ""))
+	switch {
+	case goesInside(active) || noExit(doc):
+	case haveNode:
+		active = activeNode.Name
+	default:
+		active = exitNames[0]
+	}
 	return &prepared{cfg: cfg, nodes: nodes, exitNames: exitNames, addrs: addrs, tunAddr: tunAddr, tunName: tunName,
-		tp: tp, activeNode: activeNode, haveNode: haveNode, activeNodeBuild: activeNodeBuild}, nil
+		tp: tp, activeNode: activeNode, haveNode: haveNode, activeNodeBuild: activeNodeBuild, active: active}, nil
 }
 
 func Main() {
@@ -295,11 +299,14 @@ func Main() {
 	verbose := flag.Bool("v", false, "verbose logging (also config: verbose = true)")
 	showVersion := flag.Bool("version", false, "print the version and the wire protocol it speaks, and exit")
 	checkOnly := flag.Bool("check", false, "say what is wrong with the config, if anything, and exit: 0 if yamabiko would begin with it")
+	fields := flag.Bool("fields", false, "print the config as the panel has it in its forms, in JSON, and exit: that is where the panel has it from while no yamabiko runs")
 	newest := flag.Bool("update", false, "put the newest release in the place of this program, and exit; what runs goes on until it is started again")
 	logPath := flag.String("log", "", "keep the log in this file as well, a crash's account with it; at a megabyte it begins again, the one before kept as FILE.old")
 	newKey := flag.String("new-key", "", "make a key for the named device to use the SOCKS/HTTP proxy from the local network, add it to the config, print it, and exit")
 	first := flag.Bool("init", false, "write a first configuration to the file -config names, from what is given on standard input: the links of servers (tsubasa://…), or the address of a subscription, or nothing, for a machine that is to have no exit. A file that is there is left as it is")
 	home := flag.String("home", domesticNone, "with -init: the country whose networks stay outside the tunnel, by its code")
+	gateway := flag.Bool("gateway", false, "with -init: this machine is a router, or to be one for the devices at home ([gateway])")
+	join := flag.Bool("join", false, "have the yamabiko that runs with this config come into a network of your machines, by the invitation given on standard input; the panel on another of them can then drive it")
 	service := serviceFlags()
 	flag.Parse()
 	if *showVersion {
@@ -333,7 +340,7 @@ func Main() {
 			err = tun.Ready()
 		}
 		if err == nil {
-			err = firstConfig(context.Background(), path, pasted, *home)
+			err = firstConfig(context.Background(), path, pasted, *home, *gateway)
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "yamabiko: %v\n", err)
@@ -347,9 +354,30 @@ func Main() {
 	if path == "" {
 		log.Fatal("yamabiko: no config found (pass -config, or put yamabiko.toml in . or /etc/tsubasa/)")
 	}
+	if *join {
+		pasted, err := readPasted(os.Stdin)
+		if err == nil {
+			err = joinBy(path, pasted)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "yamabiko: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *newKey != "" {
 		if err := newSocksKey(path, *newKey); err != nil {
 			log.Fatalf("yamabiko: -new-key: %v", err)
+		}
+		return
+	}
+	if *fields {
+		doc, err := conf.ParseFile(path)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(fieldsFromDoc(doc))
+		}
+		if err != nil {
+			log.Fatalf("yamabiko: %v", err)
 		}
 		return
 	}
@@ -417,9 +445,11 @@ func run(path string, verbose bool) {
 		anew.Fatalf("yamabiko: %v", err)
 	}
 	keepHellos(&hellos, filepath.Join(cacheDir(), "servers"))
+	keepSites(&sites, filepath.Join(cacheDir(), "sites"))
 	cfg, nodes, exitNames, addrs := pre.cfg, pre.nodes, pre.exitNames, pre.addrs
 	tunAddr, tunName := pre.tunAddr, pre.tunName
-	activeNode, haveNode := pre.activeNode, pre.haveNode
+	haveNode := pre.haveNode
+	probeControl = cfg.Control
 
 	// SOCKS/HTTP "system proxy" mode: no TUN, no admin — a netstack originates
 	// proxied connections over the tunnel. Mutually exclusive with the TUN path.
@@ -454,16 +484,16 @@ func run(path string, verbose bool) {
 	}
 	go settle(ctx)
 
-	// Per-app routing (model B), opt-in via apps.enabled. When on, each TUN
-	// packet is classified by its owning app (procmatch) into a bucket
-	// (approute): smart flows get their DNS steered to an overseas resolver;
-	// direct flows bypass the tunnel through the native netstack; if the physical
-	// interface cannot be resolved they safely fall back to the tunnel.
-	// Off (default) => the plain split tunnel, byte-for-byte unchanged.
-	var engine *appengine.Engine
-	var nsEngine *netstack.Engine
+	// What a part of the run is set up by now, it is by the configurations saved later as well.
+	eff := newEffect(doc)
+	begin := func(set func(*conf.Doc) error, of ...string) {
+		if err := eff.begin(set, of...); err != nil {
+			anew.Fatalf("yamabiko: %v", err)
+		}
+	}
 	own4, own6 := tunAddrs(doc)
 	view := newFlowsView(own4.Addr(), own6.Addr())
+	toDevice := func(p []byte) error { _, e := dev.Write(p); return e }
 	// The physical interface is found now, before the split routes make the
 	// TUN the default route, so that the lookup still resolves to it.
 	physIdx, physName := physicalInterface()
@@ -472,52 +502,24 @@ func run(path string, verbose bool) {
 		anew.Fatalf("yamabiko: routes: %v", err)
 	}
 	defer routes.Close()
+	defer netcfg.Shelter(dev.Name(), own4.Addr(), own6.Addr())()
 	outside := besideTunnel(routes.Out)
-	rulesRaw, _ := splitRules(doc.Strs("route.rules"))
-	lanes, _ := lanesFromDoc(doc)                    // validated at startup
-	_, rulesRaw, _ = splitLaneRules(rulesRaw, lanes) // the address rules that name a lane are not the engine's
-	pol, err := appPolicy(doc, rulesRaw)
-	if err != nil {
-		anew.Fatalf("yamabiko: %v", err)
-	}
-	if !pol.Empty() && !procmatch.Supported() {
-		// Without a way to tell whose a connection is, and without a way to
-		// send one out of the physical interface, the rules would be
-		// ignored or loop back into the tunnel. Say so now.
-		anew.Fatalf("yamabiko: routing by application ([apps], and the rules in route.rules that are not about names) is not available on %s; route.direct keeps networks off the tunnel", runtime.GOOS)
-	}
-	if !pol.Empty() {
-		resolver, err := parseIPv4ConfigAddr("apps.smart-dns", doc.Str("apps.smart-dns", "1.1.1.1"), "1.1.1.1")
-		if err != nil {
-			anew.Fatalf("yamabiko: %v", err)
+	var desk *names.Desk
+	stands := func(a netip.Addr) (s names.Stand, ok bool) {
+		if desk != nil {
+			s, ok = desk.Stand(a)
 		}
-		var toDirect func([]byte) error
-		// Native "direct" engine: a gVisor netstack terminates direct flows
-		// and re-dials them out the physical NIC, bypassing the TUN.
-		if idx, name := physIdx, physName; idx > 0 {
-			ns, nserr := netstack.New(uint32(mtu),
-				bookedDialer{outside, view, netstack.Source, func(string) flows.Way { return flows.Way{} }},
-				func(p []byte) error { _, e := dev.Write(p); return e })
-			if nserr != nil {
-				log.Printf("yamabiko: netstack init: %v (direct -> proxy)", nserr)
-			} else {
-				nsEngine = ns
-				go ns.Run(ctx)
-				toDirect = func(p []byte) error { ns.Inject(p); return nil }
-				log.Printf("yamabiko: native direct engine on physical iface %s (#%d)", name, idx)
-			}
-		} else {
-			log.Print("yamabiko: no physical interface found; direct -> proxy")
-		}
-		engine = appengine.New(approute.NewRouter(pol, procmatch.New()), resolver, toDirect)
-		log.Printf("yamabiko: per-app routing ON — smart-dns=%s", resolver)
-		if doc.Bool("apps.enabled", false) && !procmatch.SeesOthers() {
-			log.Print("yamabiko: [apps] cannot tell which program a connection is of, and sends all by the default group: yamabiko lacks CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH, which its systemd unit has given it since 312.25")
-		}
+		return s, ok
 	}
-	if nsEngine != nil {
-		defer nsEngine.Close()
-	}
+
+	apps := &appsRouter{open: func() (*netstack.Engine, error) {
+		if physIdx <= 0 {
+			return nil, errors.New("no physical interface found")
+		}
+		return netstack.New(uint32(mtu), bookedDialer{toNames{outside, stands}, view, netstack.Source, func(string) flows.Way { return flows.Way{} }}, toDevice)
+	}}
+	defer apps.Close()
+	begin(func(d *conf.Doc) error { return apps.goBy(ctx, d) }, ofApps...)
 
 	// What the split routes keep outside the tunnel, and the names desk leaves
 	// alone: the exits, or every node that resolves now, by each of its ways. One
@@ -530,68 +532,88 @@ func run(path string, verbose bool) {
 	cfg.Servers = servers.has
 	// Split tunnel: the domestic networks and the config's own stay direct;
 	// everything else goes through the tunnel.
-	direct := append(domesticCIDRs(doc), doc.Strs("route.direct")...)
+	directOf := func(d *conf.Doc) []string { return append(domesticCIDRs(d), d.Strs("route.direct")...) }
 
-	// The names desk reads the DNS questions on the adapter and sends each name
-	// the way its rule or a probe says (internal/names).
-	var desk *names.Desk
-	var waitDesk = func() {}
-	var cache *namesCache
-	nc, err := parseNamesConfig(doc) // validated at startup
-	if err != nil {
-		anew.Fatalf("yamabiko: %v", err)
-	}
-	if nc.SystemDomestic {
-		nc.Domestic = systemDomestic(physIdx, physName)
-	}
-	if nc.Enabled {
-		rules, err := nameRules(doc, path)
-		if err != nil {
-			anew.Fatalf("yamabiko: %v", err)
-		}
-		hosts := routes.Hosts() // which a move to a new node shares
-		skip := append(resolverAddrs(nc.Domestic, nc.Probe), dnsOrNone(doc)...)
-		for _, a := range pinned {
-			if ip, ok := netip.AddrFromSlice(a.IP.To4()); ok {
-				skip = append(skip, ip)
-			}
-		}
-		desk, err = newDesk(deskParts{
-			cfg: nc, rules: rules, direct: direct, skip: skip, refuse6: blockIPv6(doc), carry6: carryIPv6(doc),
-			physIndex: physIdx, physName: physName, out: routes.Out, domesticDial: outside.DialContext,
-			write: func(p []byte) error { _, e := dev.Write(p); return e },
-			hosts: hosts,
-			logf:  log.Printf,
-		})
-		if err != nil {
-			anew.Fatalf("yamabiko: names: %v", err)
-		}
-		view.desk = desk
-		cacheData, cacheKeyPath := cachePaths(dev.Name())
-		cache = openNamesCache(desk, nc, direct, startExits(doc, exitNames), cacheData, cacheKeyPath)
-		waitDesk = runDesk(ctx, desk, hosts, cache)
-		log.Printf("yamabiko: names desk ON — %d rules, domestic %v, %s, tunnel answers kept %v past their TTL",
-			rules.Len(), nc.Domestic, nc.probing(), nc.ServeStale)
-	}
-	defer func() { stop(); waitDesk() }()
 	// New TCP connections bound for the tunnel go as streams when the exit
 	// takes them: a userspace stack ends them here and the exit opens its own.
 	// streams.tcp / streams.udp: false keeps TCP / UDP in the tunnel as packets,
 	// as before streams, whatever the exit takes. UDP stays a packet by default:
 	// with an exit up to 312.25 QUIC is a tenth as fast on a stream.
-	streamsTCP, streamsUDP := doc.Bool("streams.tcp", true), doc.Bool("streams.udp", false)
-	streams := newStreamRouter(nil, streamsTCP, streamsUDP)
-	streams.http3 = doc.Bool("streams.http3", false)
-	streams.toApps = func(p []byte) error { _, e := dev.Write(p); return e }
+	streams := newStreamRouter(nil, false, false)
+	streams.toApps = toDevice
 	streams.own = own4.Masked()
 	if own6.IsValid() {
 		streams.own6 = own6.Masked()
 	}
-	if !doc.Bool("gateway.enabled", false) {
-		streams.stray = func(a netip.Addr) bool { return a != own4.Addr() && a != own6.Addr() }
+	streams.stray = func(a netip.Addr) bool { return a != own4.Addr() && a != own6.Addr() }
+
+	// The names desk reads the DNS questions on the adapter and sends each name
+	// the way its rule or a probe says (internal/names).
+	var waitDesk = func() {}
+	var cache *namesCache
+	var hosts *netcfg.HostRoutes
+	deskOf := func(d *conf.Doc, rules *names.Rules) (p deskParts, err error) {
+		nc, err := parseNamesConfig(d)
+		if err != nil {
+			return p, err
+		}
+		if nc.SystemDomestic {
+			nc.Domestic = systemDomestic(physIdx, physName)
+		}
+		return deskParts{
+			cfg: nc, rules: rules, direct: directOf(d), refuse6: blockIPv6(d), carry6: carryIPv6(d),
+			skip: append(resolverAddrs(nc.Domestic, nc.Probe), dnsOrNone(d)...), server: servers.has,
+			physIndex: physIdx, physName: physName, out: routes.Out, domesticDial: outside.DialContext,
+			write: toDevice, hosts: hosts, logf: log.Printf,
+			byName: func(from netip.Addr, lane string, resolver netip.Addr) bool {
+				// (Another machine may ask here and go out by itself.)
+				return from == own4.Addr() && slices.Contains(dnsOrNone(d), resolver) && streams.takesNames(lane) && !apps.has(names.StandIns.Addr())
+			},
+			ask: streams.askFor,
+		}, nil
 	}
-	streamEngine, err := netstack.New(uint32(mtu), bookedDialer{streams, view, netstack.Source, streams.wayTo},
-		func(p []byte) error { _, e := dev.Write(p); return e })
+	if doc.Bool("names.enabled", true) {
+		rules, err := nameRules(doc, path)
+		if err != nil {
+			anew.Fatalf("yamabiko: %v", err)
+		}
+		hosts = routes.Hosts() // which a move to a new node shares
+		p, err := deskOf(doc, rules)
+		if err == nil {
+			desk, err = newDesk(p)
+		}
+		if err != nil {
+			anew.Fatalf("yamabiko: names: %v", err)
+		}
+		view.desk = desk
+		streams.stand, streams.system = desk.Stand, &net.Dialer{}
+		streams.elsewhere = func(a netip.Addr) bool { return desk.Outside(a) || apps.has(a) }
+		cacheData, cacheKeyPath := cachePaths(dev.Name())
+		cache = openNamesCache(desk, p.cfg, p.direct, startExits(doc, exitNames), cacheData, cacheKeyPath)
+		waitDesk = runDesk(ctx, desk, hosts, cache)
+		log.Printf("yamabiko: names desk ON — %d rules, domestic %v, %s, tunnel answers kept %v past their TTL",
+			rules.Len(), p.cfg.Domestic, p.cfg.probing(), p.cfg.ServeStale)
+	}
+	defer func() { stop(); waitDesk() }()
+	eff.has(func(d *conf.Doc) error {
+		if desk == nil {
+			return nil
+		}
+		p, err := deskOf(d, nil)
+		if err != nil {
+			return err
+		}
+		opt, err := deskOptions(p)
+		if err != nil {
+			return err
+		}
+		cache.of(cacheFingerprint(p.cfg, p.direct))
+		desk.GoBy(opt)
+		return nil
+	}, ofDesk...)
+
+	begin(streams.goBy, ofStreams...)
+	streamEngine, err := netstack.New(uint32(mtu), bookedDialer{streams, view, netstack.Source, streams.wayTo}, toDevice)
 	if err != nil {
 		anew.Fatalf("yamabiko: stream engine: %v", err)
 	}
@@ -600,85 +622,95 @@ func run(path string, verbose bool) {
 	defer streamEngine.Close()
 	// The desk sees a question before the per-application engine may steer it,
 	// and an answer after the engine has undone that; the streams take what
-	// both leave for the tunnel.
+	// both leave for the tunnel, and what of the rest is for a stand-in goes to
+	// its name (names.Packets).
 	routers := relay.Routers{}
-	node := newMeshNode(ctx, doc, path, dev.Name(), relay.Adapter{Addr: own4.Addr(), MTU: mtu, Write: func(p []byte) error { _, e := dev.Write(p); return e }}, cfg)
+	node := newMeshNode(ctx, doc, path, dev.Name(), relay.Adapter{Addr: own4.Addr(), MTU: mtu, Write: toDevice}, cfg)
 	node.by = machineResolvers(physIdx, physName)
+	eff.has(node.goBy, ofMesh...)
 	routers = append(routers, node) // what is for another of the owner's machines goes by no exit
 	routers = append(routers, linkOnly{own4})
 	if desk != nil {
 		routers = append(routers, desk)
 	}
-	if engine != nil {
-		routers = append(routers, engine)
-	}
-	routers = append(routers, streams)
+	streams.before = append(routers, apps)
+	routers = append(streams.before, streams)
 	if mtu > within {
 		streams.fit = fit{within: within, toApp: streams.toApps}
 		routers = append(routers, streams.fit)
+	}
+	gate := new(onlyAnswers)
+	begin(func(d *conf.Doc) error { gate.open.Store(d.Bool("let-in", false)); return nil }, "let_in")
+	routers = append(routers, gate)
+	var mux *tunMux
+	if desk != nil {
+		routers = append(routers, desk.Packets(func(pkt []byte) { mux.send(pkt) }))
 	}
 	cfg.Router = routers
 
 	// One reader of the device for every client this run will have: a move
 	// to another exit or node leaves the connections under way on the client
 	// they began on (tunMux, liveClient).
-	mux := newTunMux(relay.TunPacketIO(dev, cfg))
+	mux = newTunMux(relay.TunPacketIO(dev, cfg))
 	go func() {
 		if err := mux.Run(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("yamabiko: reading %s: %v", dev.Name(), err)
+			thisRun.Now(fmt.Sprintf("reading %s: %v", dev.Name(), err)) // without it nothing gets out
 		}
 	}()
-	keepalive := doc.Dur("keepalive", 15*time.Second)
 
-	active := strings.TrimSpace(doc.Str("active", ""))
-	switch {
-	case goesInside(active) || noExit(doc):
-	case haveNode:
-		active = activeNode.Name
-	default:
-		active = exitNames[0]
-		if w := relay.ObfsWarning(cfg.Obfs || cfg.Look != "", addrs[0].String()); w != "" { // a node's client says so itself (nodeClient)
+	if !haveNode && len(addrs) > 0 { // a node's client says so itself (nodeClient)
+		if w := relay.ObfsWarning(cfg.Obfs || cfg.Look != "", addrs[0].String()); w != "" {
 			log.Printf("yamabiko: %s", w)
 		}
 		if w := relay.PrefixWarning(cfg.Transport, cfg.Obfs, cfg.ObfsPrefix, cfg.Look, addrs[0].String()); w != "" {
 			log.Printf("yamabiko: %s", w)
 		}
 	}
-	if active == "" {
+	if pre.active == "" {
 		log.Printf("yamabiko: %s <-> no exit: the other machines of the network are reached by it, and the rest is left as the system has it until one of them is chosen as an exit", dev.Name())
 	} else {
-		log.Printf("yamabiko: %s <-> exits %v (active %s, calibrate=%v fec=%v obfs=%v)", dev.Name(), exitNames, active, cfg.Calibrate, cfg.FEC.Enabled, cfg.Obfs)
+		log.Printf("yamabiko: %s <-> exits %v (active %s, calibrate=%v fec=%v obfs=%v)", dev.Name(), exitNames, pre.active, cfg.Calibrate, cfg.FEC.Enabled, cfg.Obfs)
 	}
 	live := newMovingTunnel(ctx, mux, movingParts{
-		doc: doc, cfgPath: path, cfg: cfg, nodes: nodes, haveNode: haveNode, active: active,
-		exitNames: exitNames, addrs: addrs, servers: servers, keepalive: keepalive,
-		hosts: routes.Hosts, devName: dev.Name(),
+		doc: doc, cfg: cfg, nodes: nodes, haveNode: haveNode, active: pre.active,
+		exitNames: exitNames, addrs: addrs, servers: servers, keepalive: doc.Dur("keepalive", defaultKeepalive),
+		keep: routes.Keep, devName: dev.Name(),
 	})
 	cache.from(live.exits)
-	live.view = view
+	live.view, live.effect = view, eff
+	eff.has(func(d *conf.Doc) error {
+		pre, err := prepare(d, verbose)
+		if err != nil {
+			return err
+		}
+		if err := live.goByDoc(d, pre); err != nil {
+			return err
+		}
+		node.speaks(pre.cfg)
+		return nil
+	}, append(served, spoken...)...)
+	eff.has(func(*conf.Doc) error { return nil }, ofRules...)
 	streams.setOpener(live) // the streams of the client a connection goes by
-	node.keepOutside(live.pin)
-	control := newControl(live, live.names, path, engine, nsEngine, desk, stop)
+	node.keepOutside(live.pin4)
+	control := newControl(live, live.names(), path, apps, desk, stop)
 	node.keeper = keeps(control)
 	node.start()
 	defer node.stop()
 	live.goOutBy(node)
-	if len(lanes) > 0 || desk != nil {
-		// Lanes: each is set to a node whose client runs beside the active
-		// one, and a rule that names a lane sends its names there. Without
-		// lanes the desk's lists may still name networks to refuse.
-		_, routing, _ := laneRoutingOf(doc, desk) // validated at startup
-		if len(lanes) > 0 && desk == nil && len(routing.nets) == 0 {
-			log.Print("yamabiko: [lanes]: names are not read (names.enabled = false) and no address rule names a lane: nothing goes by one")
-		}
-		if desk != nil {
-			live.moved = func(string) { desk.DropAnswers() } // asked from the lane's old exit
-		}
-		live.setLanes(lanes, routing)
-		mux.Place(live.place)
-		for _, name := range laneNames(lanes) {
-			log.Printf("yamabiko: lane %q is set to %q", name, lanes[name])
-		}
+	// Lanes: each is set to a node whose client runs beside the active
+	// one, and a rule that names a lane sends its names there. Without
+	// lanes the desk's lists may still name networks to refuse.
+	lanes, routing, _ := laneRoutingOf(doc, desk) // validated at startup
+	if len(lanes) > 0 && desk == nil && len(routing.nets) == 0 {
+		log.Print("yamabiko: [lanes]: names are not read (names.enabled = false) and no address rule names a lane: nothing goes by one")
+	}
+	if desk != nil {
+		live.moved = func(string) { desk.DropAnswers() } // asked from the lane's old exit
+	}
+	live.setLanes(lanes, routing)
+	mux.Place(live.place)
+	for _, name := range laneNames(lanes) {
+		log.Printf("yamabiko: lane %q is set to %q", name, lanes[name])
 	}
 	// The control plane answers before the first session is up: an exit that
 	// does not answer is then said, and another can be chosen.
@@ -697,48 +729,58 @@ func run(path string, verbose bool) {
 	if so, ok := up.t.(streamOpener); ok {
 		if so.StreamsAvailable() {
 			do, _ := so.(datagramOpener)
+			tcp, udp := streams.takes()
 			log.Printf("yamabiko: the exit takes streams: new TCP connections %s; UDP flows %s",
-				map[bool]string{true: "end here and the exit opens them", false: "go as packets (streams.tcp = false)"}[streamsTCP],
-				map[bool]string{true: "go as datagrams on streams", false: "go as packets"}[streamsUDP && do != nil && do.DatagramsAvailable()])
+				map[bool]string{true: "end here and the exit opens them", false: "go as packets (streams.tcp = false)"}[tcp],
+				map[bool]string{true: "go as datagrams on streams", false: "go as packets"}[udp && do != nil && do.DatagramsAvailable()])
 		}
 	}
-	if addr := doc.Str("metrics", ""); addr != "" {
-		stop, err := metrics.Serve(addr, live.Stats, live.Hops)
-		if err != nil {
-			anew.Fatalf("yamabiko: metrics: %v", err)
-		}
-		defer stop()
-		log.Printf("yamabiko: metrics at http://%s/ (Prometheus at /metrics)", addr)
-	}
+	setMetrics, endMetrics := serveMetrics(live.Stats, live.Hops)
+	defer endMetrics()
+	begin(setMetrics, "metrics")
 	// Existing on-link routes (LAN, the tun subnet) are more specific than the
 	// tunnel's /1 halves, so they keep working untouched.
-	if err := routes.Split(direct, pinned); err != nil {
-		anew.Fatalf("yamabiko: split-route setup: %v", err)
-	}
+	var ranges *netcfg.RangeRoutes
 	defer routes.Close()
-	home, _ := domesticOf(doc)
-	log.Printf("yamabiko: split tunnel up — %d direct CIDRs (domestic: %s), default via %s",
-		len(direct), home, dev.Name())
-	if desk != nil {
-		desk.TunnelUp()
-	}
-	for _, a := range pinned {
-		logWirePath(cfg.Control, a, dev.Name())
-	}
-	if desk != nil {
-		// The networks of the lists have routes of their own beside these,
-		// set again whenever a list changes.
-		listRoutes.Store(&listRouting{routes: routes.Ranges(), through: throughResolvers(doc)})
-		defer listRoutes.Store(nil)
-		routeLists(desk)
-	}
+	begin(func(d *conf.Doc) error {
+		direct := directOf(d)
+		if ranges != nil {
+			if err := routes.Direct(direct); err != nil {
+				return err
+			}
+		} else if err := routes.Split(direct, pinned); err != nil {
+			return fmt.Errorf("split-route setup: %v", err)
+		}
+		home, _ := domesticOf(d)
+		log.Printf("yamabiko: split tunnel up — %d direct CIDRs (domestic: %s), default via %s", len(direct), home, dev.Name())
+		if ranges == nil {
+			if desk != nil {
+				desk.TunnelUp()
+			}
+			for _, a := range pinned {
+				logWirePath(cfg.Control, a, dev.Name())
+			}
+			ranges = routes.Ranges()
+		}
+		if desk != nil {
+			// The networks of the lists have routes of their own beside these,
+			// set again whenever a list changes.
+			rulesMu.Lock()
+			defer rulesMu.Unlock()
+			listRoutes.Store(&listRouting{routes: ranges, through: throughResolvers(d), inside: []netip.Prefix{names.StandIns}})
+			routeLists(desk)
+		}
+		return nil
+	}, ofRoutes...)
+	defer listRoutes.Store(nil)
+	routes.AnswerBack()
 
 	// Unless told otherwise, keep the host's IPv6 from leaving beside the
 	// tunnel: route it into the TUN, where the client refuses it and
 	// applications fall back to IPv4, or, with route.ipv6 = "tunnel", carries
 	// it. The route is the same one.
 	if blockIPv6(doc) || carryIPv6(doc) {
-		if undo, err := netcfg.SinkIPv6(dev.Name()); err != nil {
+		if undo, err := routes.SinkIPv6(); err != nil {
 			if leak := ipv6Leak(err, dev.Name(), netcfg.IPv6WayOut); leak != nil {
 				anew.Fatalf("yamabiko: %v", leak)
 			}
@@ -754,30 +796,54 @@ func run(path string, verbose bool) {
 	}
 	// And names must resolve through the tunnel, or a wrong answer from the
 	// local resolver is all the tunnel ever gets to connect to.
-	if desk != nil && len(dnsOrNone(doc)) == 0 {
-		log.Printf("yamabiko: names: dns = [] leaves the system's resolvers as they are; names are sorted only for questions asked of a resolver the tunnel carries")
-	}
-	if servers, _ := dnsServers(doc); len(servers) > 0 { // validated at startup
-		if undo, err := netcfg.SetupDNS(dev.Name(), servers); err != nil {
-			log.Printf("yamabiko: DNS is left as the system has it (%v); names resolve through the tunnel only if the system's resolver is an address routed into it", err)
-		} else {
-			defer undo()
-			log.Printf("yamabiko: DNS via the tunnel: %v (dns = [] leaves the system's resolvers alone)", servers)
+	var undoDNS func() // nil: the system's resolvers are as they were
+	defer func() {
+		if undoDNS != nil {
+			undoDNS()
 		}
-	}
+	}()
+	begin(func(d *conf.Doc) error {
+		to := dnsOrNone(d)
+		if len(to) > 0 { // in the place of those before, with no moment without
+			undo, err := netcfg.SetupDNS(dev.Name(), to)
+			if err != nil {
+				log.Printf("yamabiko: DNS is left as the system has it (%v); names resolve through the tunnel only if the system's resolver is an address routed into it", err)
+				return nil
+			}
+			undoDNS = undo
+			log.Printf("yamabiko: DNS via the tunnel: %v (dns = [] leaves the system's resolvers alone)", to)
+			return nil
+		}
+		if desk != nil {
+			log.Printf("yamabiko: names: dns = [] leaves the system's resolvers as they are; names are sorted only for questions asked of a resolver the tunnel carries")
+		}
+		if undoDNS != nil && runtime.GOOS == "windows" {
+			return errAtStart // they are the adapter's, and go with it
+		} else if undoDNS != nil {
+			undoDNS()
+			undoDNS = nil
+		}
+		return nil
+	}, "dns")
 	if desk != nil {
 		go keepLists(ctx, listKeeper{cfgPath: path, desk: desk}) // lists named by their addresses, fetched now that names resolve
 	}
 	// A gateway for the devices at home: those that use this machine as their
 	// gateway go into the tunnel, or out directly, as this machine's own
 	// traffic does, their DNS through the names desk.
-	if doc.Bool("gateway.enabled", false) {
-		undo, err := setupLANGateway(doc, dev.Name(), tunAddr)
-		if err != nil {
-			anew.Fatalf("yamabiko: gateway: %v", err)
+	setGateway, endGateway := renewed(func(d *conf.Doc) (func(), error) {
+		if !d.Bool("gateway.enabled", false) {
+			return nil, nil
 		}
-		defer undo()
-	}
+		undo, err := setupLANGateway(d, dev.Name(), tunAddr, desk, routes.Out)
+		if err != nil {
+			return nil, fmt.Errorf("gateway: %v", err)
+		}
+		return undo, nil
+	})
+	defer endGateway()
+	begin(setGateway, ofGateway...)
+	defer eff.end()
 
 	<-ctx.Done()
 	waitDesk() // its resolvers' connections close while the routes still stand
@@ -826,7 +892,7 @@ func parseExits(d *conf.Doc) (names []string, addrs []*net.UDPAddr, err error) {
 		}
 	}
 	for _, e := range list {
-		a, rerr := net.ResolveUDPAddr("udp", e.addr)
+		a, rerr := serverAddr(e.addr)
 		if rerr != nil {
 			return nil, nil, fmt.Errorf("resolve exit %q (%s): %w", e.name, e.addr, rerr)
 		}

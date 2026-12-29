@@ -139,7 +139,9 @@ func (n *meshNode) settles() {
 	if n.runs.Store(&runs); had == (len(runs) > 0) {
 		return
 	}
-	if err := n.names(!had); err != nil && !had {
+	err := n.names(!had)
+	n.asks.Store(!had && err == nil)
+	if err != nil && !had {
 		log.Printf("yamabiko: names under .%s are looked up here only while every name is: %v", insideSuffix, err)
 	}
 }

@@ -15,8 +15,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.4.3"
-    CURRENT_PROJECT_VERSION: "21"
+    MARKETING_VERSION: "0.4.6"
+    CURRENT_PROJECT_VERSION: "78"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
     ENABLE_BITCODE: NO
@@ -26,7 +26,15 @@ targets:
     type: application
     platform: iOS
     sources:
-      - App
+      - path: App
+        excludes:
+          - "Info*.plist"
+          - "LICENSE"
+          - "NOTICE"
+      - path: App/LICENSE
+        buildPhase: resources
+      - path: App/NOTICE
+        buildPhase: resources
       - Shared
     dependencies:
       - target: TsuXrayTunnel
@@ -46,18 +54,25 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: TsuXray
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
   TsuXrayTunnel:
     type: app-extension
     platform: iOS
     sources:
-      - Tunnel
+      - path: Tunnel
+        excludes:
+          - "Info*.plist"
       - Tunnel/Assets
       - Shared
     dependencies:
@@ -76,8 +91,8 @@ targets:
       path: Tunnel/Info.plist
       properties:
         CFBundleDisplayName: TsuXray Tunnel
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider

@@ -3,6 +3,7 @@
 package yamabiko
 
 import (
+	"encoding/json"
 	"log"
 	"maps"
 	"os"
@@ -14,6 +15,26 @@ import (
 
 // hellos is which servers take a browser's hello, for all the clients and checks of this process.
 var hellos relay.Hellos
+
+// sites is what is known of the names those ask for, and of the servers' ports, likewise.
+var sites relay.Sites
+
+// keepSites is keepHellos of that.
+func keepSites(s *relay.Sites, path string) {
+	var k relay.SitesKnown
+	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &k) == nil {
+		s.Know(k)
+	}
+	s.Save = func(k relay.SitesKnown) {
+		b, err := json.Marshal(k)
+		if err == nil {
+			err = writePrivate(path, b)
+		}
+		if err != nil {
+			log.Printf("yamabiko: which sites' names are cut off is not kept for the next start: %v", err)
+		}
+	}
+}
 
 // keepHellos has h know what the last run did, from the file at path, and leave it to the next: a server a line, those that
 // do not take one behind a "!".

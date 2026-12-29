@@ -79,7 +79,7 @@ func keptTTLs(msg []byte, qend int) (offs []int, least uint32, ok bool) {
 // keepLocked keeps msg, the tunnel's answer to q, if it is one worth keeping:
 // a full answer, with records, that says it holds at all.
 func (d *Desk) keepLocked(q question, msg []byte, now time.Time) {
-	if d.opt.ServeStale <= 0 || len(msg) < dnsHeader {
+	if d.opt().ServeStale <= 0 || len(msg) < dnsHeader {
 		return
 	}
 	flags := binary.BigEndian.Uint16(msg[2:])
@@ -135,7 +135,7 @@ func (d *Desk) recallLocked(a Answer, now time.Time) bool {
 
 // staleAt is when an answer is past giving.
 func (d *Desk) staleAt(c *cached) time.Time {
-	return c.at.Add(time.Duration(c.ttl)*time.Second + d.opt.ServeStale)
+	return c.at.Add(time.Duration(c.ttl)*time.Second + d.opt().ServeStale)
 }
 
 // sweepCacheLocked lets go of answers past giving and renewals past waiting for.
@@ -157,7 +157,7 @@ func (d *Desk) sweepCacheLocked(now time.Time) {
 // it did; forward that the question is to go on through the tunnel all the
 // same, to renew the answer.
 func (d *Desk) fromCache(u datagram, q question, dec Decision, now time.Time) (served, forward bool) {
-	if d.opt.ServeStale <= 0 {
+	if d.opt().ServeStale <= 0 {
 		return false, false
 	}
 	key := cacheKey{q.Name, q.Type}
@@ -170,7 +170,7 @@ func (d *Desk) fromCache(u datagram, q question, dec Decision, now time.Time) (s
 	age := now.Sub(c.at)
 	life := time.Duration(c.ttl) * time.Second
 	stale := age >= life
-	if (stale && age >= life+d.opt.ServeStale) || q.end != c.qend {
+	if (stale && age >= life+d.opt().ServeStale) || q.end != c.qend {
 		return false, false
 	}
 	msg := append([]byte(nil), c.msg...)
@@ -215,7 +215,7 @@ func (d *Desk) fromCache(u datagram, q question, dec Decision, now time.Time) (s
 	d.expireLocked(now.Add(d.table.hold))
 	d.table.place(now, lane, addrs)
 	d.noteLocked(now, q, dec, addrs, changes)
-	d.enqueue(changes, func() { _ = d.opt.ToApp(pkt) })
+	d.enqueue(changes, func() { _ = d.opt().ToApp(pkt) })
 	return true, forward
 }
 

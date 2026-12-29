@@ -48,6 +48,7 @@ type meshNode struct {
 	routes  func(nets []netip.Prefix, _ bool) error // has the system send what is for these here, and let in what is from them
 	names   func(on bool) error                     // and ask here, at asked, for the names of the machines
 	asked   netip.Addr
+	asks    atomic.Bool            // it does so
 	set     func(dir string) error // writes [mesh] dir down
 	keeper  http.Handler           // what answers the machines that may see to this one's yamabiko
 	finds   bool                   // [mesh] find: whether it looks for machines that have moved (relay.Finder)
@@ -77,8 +78,8 @@ func besideConfig(name, cfgPath string) string {
 // network until the panel says (meshHandlers).
 func newMeshNode(ctx context.Context, d *conf.Doc, cfgPath, dev string, adapter relay.Adapter, cfg relay.Config) *meshNode {
 	n := &meshNode{ctx: ctx, path: cfgPath, dev: dev, finds: d.Bool("mesh.find", true), member: member{dir: mesh.Dir(meshDir(d, cfgPath))}, adapter: adapter,
-		cfg: relay.Config{PSK: relay.NoClients(), MaxWire: cfg.MaxWire, Policy: cfg.Policy, FEC: cfg.FEC, Idle: 2 * time.Minute, Paths: cfg.Paths, Transport: cfg.Transport,
-			ConnWindow: cfg.ConnWindow, StreamSendBuffer: cfg.StreamSendBuffer, Reorder: true, Control: cfg.Control, Logger: cfg.Logger}}
+		cfg: relay.Config{PSK: relay.NoClients(), Idle: 2 * time.Minute, ConnWindow: cfg.ConnWindow, StreamSendBuffer: cfg.StreamSendBuffer, Reorder: true, Control: cfg.Control}}
+	n.speaks(cfg)
 	if !n.dir.In() { // with a key alone in it: that is no network
 		n.dir = ""
 	}
@@ -96,12 +97,35 @@ func newMeshNode(ctx context.Context, d *conf.Doc, cfgPath, dev string, adapter 
 		}
 		return netcfg.SetNames(dev, insideSuffix, n.asked)
 	}
-	n.routes = netcfg.InsideNets(dev, adapter.Addr, nil)
+	n.routes = netcfg.InsideNets(dev, adapter.Addr, nil, nil)
 	n.set = func(dir string) error {
 		return editFields(cfgPath, func(f *cfgFields) error { f.MeshDir = dir; return nil })
 	}
 	theNode.Store(n)
 	return n
+}
+
+// speaks has the sessions with the other machines that are made from now on be made as cfg says.
+func (n *meshNode) speaks(cfg relay.Config) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.cfg.MaxWire, n.cfg.Policy, n.cfg.FEC, n.cfg.Paths, n.cfg.Transport, n.cfg.Logger = cfg.MaxWire, cfg.Policy, cfg.FEC, cfg.Paths, cfg.Transport, cfg.Logger
+	for _, m := range n.members() {
+		if m.x != nil {
+			m.x.GoBy(n.cfg)
+		}
+	}
+}
+
+// goBy has the node be in the network that d says, which it is in, if this machine came into it, or
+// left it, by the panel: another is for the next start.
+func (n *meshNode) goBy(d *conf.Doc) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if string(n.dir) != meshDir(d, n.path) || n.finds != d.Bool("mesh.find", true) {
+		return errAtStart
+	}
+	return nil
 }
 
 // ofSystem is for an adapter that is the system's (RunTunnel): routes is told what is to be sent
@@ -252,7 +276,7 @@ func insideNamed(name string) (at []netip.Addr, ok bool) {
 // insideAsked says whether a is where the system asks for those names alone.
 func insideAsked(a netip.Addr) bool {
 	n := theNode.Load()
-	return n != nil && a == n.asked
+	return n != nil && n.asks.Load() && a == n.asked
 }
 
 // states of this machine's node, for GET /mesh.

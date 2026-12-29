@@ -39,7 +39,7 @@ func init() {
 }
 
 // Version is this binding's version.
-func Version() string { return "0.4.3" }
+func Version() string { return "0.4.6" }
 
 // TsubasaVersion is the tunnel core's version.
 func TsubasaVersion() string { return yam.Version() }
@@ -245,7 +245,9 @@ func TsubasaLastError() string { return yam.TunnelLastError() }
 // GET /status, GET /logs, POST /switch?exit=NAME. The answer is a JSON object
 // {"status":200,"body":"..."}.
 func TsubasaControl(method, target, body string) string {
-	return yam.TunnelControl(method, target, body)
+	ans := yam.TunnelControl(method, target, body)
+	b, _ := json.Marshal(map[string]any{"status": ans.Status, "body": string(ans.Body)})
+	return string(b)
 }
 
 // TsubasaLogs returns what the core logged since the last call.

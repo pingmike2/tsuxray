@@ -11,7 +11,7 @@ import (
 	"github.com/AFK-in-RL/tsubasa/subscribe"
 )
 
-// TsuXray local patch (build68 / core 313.05): the IPA share link carries
+// TsuXray local patch (build68 / core 313.05, kept through 313.33): the IPA share link carries
 // x-transport/look/sni/fec/cc/streams/hop (+hello since 313). The core's own
 // link parser knows only transport/obfs/sni/look/hello/via/ip/also; the rest
 // is translated by the app (Models.tsubasaCoreURI + ConfigBuilder sections).
@@ -30,6 +30,8 @@ func TestIPA313CoreURIsParse(t *testing.T) {
 		obfs      bool
 	}{
 		{"tsubasa://dummy@203.0.113.10:443?transport=faketcp-auto&look=quic&sni=www.fastly.com&hello=browser#dummy", "faketcp-auto", "quic", "www.fastly.com", "browser", false},
+		// 313.33 server -link with no look-name: quic look picks among the sites itself.
+		{"tsubasa://dummy@203.0.113.10:443?transport=faketcp-auto&look=quic&hello=browser#dummy", "faketcp-auto", "quic", "", "browser", false},
 		{"tsubasa://dummy@203.0.113.10:443?look=quic&sni=www.fastly.com&hello=browser#dummy", "udp", "quic", "www.fastly.com", "browser", false},
 		{"tsubasa://dummy@203.0.113.10:443?transport=faketcp&look=tls&sni=www.fastly.com&hello=browser#dummy", "faketcp", "tls", "www.fastly.com", "browser", false},
 		{"tsubasa://dummy@203.0.113.10:443?transport=faketcp&obfs=tls#dummy", "faketcp", "", "", "", true},
@@ -76,7 +78,6 @@ func TestIPA313LinkRejections(t *testing.T) {
 	bad := []string{
 		"tsubasa://dummy@203.0.113.10:443?transport=faketcp&look=quic&sni=www.fastly.com#dummy", // quic look not under faketcp
 		"tsubasa://dummy@203.0.113.10:443?look=tls&sni=www.fastly.com#dummy",                    // tls look needs faketcp
-		"tsubasa://dummy@203.0.113.10:443?look=quic#dummy",                                      // look without sni
 		"tsubasa://dummy@203.0.113.10:443?look=quic&sni=www.fastly.com&obfs=tls#dummy",          // look + obfs
 		"tsubasa://dummy@203.0.113.10:443?transport=auto#dummy",                                 // core has no auto (app maps it)
 		"tsubasa://dummy@203.0.113.10:443?obfs=banana#dummy",
@@ -174,10 +175,10 @@ func TestIPA313OnlineRulesValidate(t *testing.T) {
 	}
 	// Group order/actions mirror OnlineRuleGroups.specs.
 	actions := map[string]string{
-		"global-reject": "block", "app-purify": "block", "global-direct": "direct",
-		"microsoft": "g1", "apple": "direct", "telegram": "g1", "openai": "g1",
-		"antigravity": "g1", "youtube": "g1", "netflix": "g1", "tiktok": "g1",
-		"foreign-media": "g1",
+		"global-reject": "block", "app-purify": "block", "honor-of-kings": "g1",
+		"global-direct": "direct", "microsoft": "g1", "apple": "direct",
+		"telegram": "g1", "openai": "g1", "antigravity": "g1", "youtube": "g1",
+		"netflix": "g1", "tiktok": "g1", "foreign-media": "g1",
 	}
 	var lines []string
 	dropped := map[string]int{}
