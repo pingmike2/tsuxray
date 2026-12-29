@@ -270,6 +270,19 @@ struct SettingsView: View {
                     }
                 }
 
+                Section(
+                    header: Text("调试"),
+                    footer: Text("打开后核心写入详细日志（路径试探、握手、FEC、重连等），日志页会保留更多行数；关闭保持默认简报日志。会增加日志量和耗电，排查完建议关闭。连接中切换会自动重连生效。")
+                ) {
+                    Toggle("详细日志（调试）", isOn: $state.settings.debugLog)
+                        .onChange(of: state.settings.debugLog) { _ in
+                            if tunnel.connected, let node = state.activeNode {
+                                tunnel.restartForDebugLogChange(node: node, settings: state.settings,
+                                                                nodes: state.nodes, groups: state.groups)
+                            }
+                        }
+                }
+
                 Section(header: Text("共享目录（自签证书排查）")) {
                     if tunnel.sharedGroups.isEmpty {
                         Text("一个 App Group 都没有").foregroundColor(.secondary)

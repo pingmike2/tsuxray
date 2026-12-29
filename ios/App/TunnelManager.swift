@@ -10,6 +10,8 @@ final class TunnelManager: ObservableObject {
     @Published private(set) var busy = false
     @Published var problem: String?
     @Published private(set) var log: [String] = []
+    /// 日志上限：普通模式 400 行（保持原状），调试详细日志打开时多留一些方便复制
+    private var logLimit = 400
     @Published private(set) var bytesUp: Int64 = 0
     @Published private(set) var bytesDown: Int64 = 0
     @Published private(set) var activeMode = ""
@@ -335,6 +337,7 @@ final class TunnelManager: ObservableObject {
         problem = nil
         warnings = []
         log = []
+        logLimit = inputSettings.debugLog ? 4000 : 400
         // 旧会话的实际节点/快照/指令一律作废，别让它们冒充新会话的状态，
         // 更别让残留指令在新隧道起来后把节点切回上一个。
         // 只清活数据不清名字映射：下面校验失败提前返回时旧隧道可能还在跑，
@@ -782,7 +785,7 @@ final class TunnelManager: ObservableObject {
         for line in text.split(separator: "\n").map(String.init) where !known.contains(line) {
             log.append(line)
         }
-        if log.count > 400 { log.removeFirst(log.count - 400) }
+        if log.count > logLimit { log.removeFirst(log.count - logLimit) }
     }
 
     /// 扩展写了崩溃信号就取走（取走后删除，避免下次重复报）
@@ -950,6 +953,15 @@ final class TunnelManager: ObservableObject {
         forceRestart((id: UUID().uuidString, name: coreNodeNames[node.id] ?? "",
                       node: node, settings: settings, nodes: nodes, groups: groups),
                      why: "多路径 paths 已改")
+    }
+
+    /// 调试详细日志开关改了：核心的 verbose / Xray loglevel 只在启动时写进配置，
+    /// 连接中切换直接重启隧道生效（和 paths 一样）。
+    func restartForDebugLogChange(node: Node, settings: Settings, nodes: [Node], groups: [NodeGroup]) {
+        guard connected else { return }
+        forceRestart((id: UUID().uuidString, name: coreNodeNames[node.id] ?? "",
+                      node: node, settings: settings, nodes: nodes, groups: groups),
+                     why: settings.debugLog ? "详细日志已开启" : "详细日志已关闭")
     }
 
     @discardableResult

@@ -248,6 +248,11 @@ enum ConfigBuilder {
         // 310.34 新键 mode：显式写 adapter，免得 socks-listen 之类残留键把
         // 适配器模式误判成代理模式（核心：mode=adapter 时 socks-listen 不生效）。
         out += "mode = \"adapter\"\n"
+        // 调试开关：打开后核心输出详细日志（路径试探、握手、FEC、重连等）；
+        // 关闭时不写该键，保持核心默认的简报日志。
+        if settings.debugLog {
+            out += "verbose = true\n"
+        }
         // 系统 DNS：核心默认塞 1.1.1.1 / 8.8.8.8 给系统，国内站点会被解析到海外 CDN
         // 边缘，虽然直连但很慢（这也是「自动分流不如 Loon」的来源）。自动分流模式下
         // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
@@ -605,7 +610,7 @@ enum ConfigBuilder {
         servers.append(fallback)
 
         let levels = ["info", "warning", "error"]
-        let logLevel = levels[min(2, max(0, settings.logLevel))]
+        let logLevel = settings.debugLog ? "debug" : levels[min(2, max(0, settings.logLevel))]
 
         let inbound: [String: Any] = [
             "tag": "socks-in",

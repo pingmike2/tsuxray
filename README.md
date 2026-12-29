@@ -13,7 +13,7 @@
 
 | 组件 | 说明 | 当前版本 | 发布文件 |
 | --- | --- | --- | --- |
-| **iOS 客户端 TsuXray** | 支持 tsubasa 隧道与 Xray 核心（同一 Go 运行时） | `0.4.6 / build 78` | `TsuXray-0.4.6-build78.ipa` |
+| **iOS 客户端 TsuXray** | 支持 tsubasa 隧道与 Xray 核心（同一 Go 运行时） | `0.4.6 / build 79` | `TsuXray-0.4.6-build79.ipa` |
 | **macOS 客户端 Yamabiko** | SwiftUI 外壳 + yamabiko 313.43 核心（含本地修改）+ 本地 Go 面板 | `313.43-split4 / build 24` | `Yamabiko-313.43-macOS-arm64-unofficial-changed-core.dmg` |
 | **服务端一键脚本** | `tsubasa-tun -mode server` 安装/管理/更新 + 多 VPS Mesh | 核心 `313.43` | [`server/install.sh`](server/install.sh) |
 
@@ -42,9 +42,9 @@
 
 ### iOS IPA
 
-- 文件：`TsuXray-0.4.6-build78.ipa`（无签名，适用于 TrollStore / 越狱自签 / 自签工具）
-- 版本：`0.4.6 / build 78`，核心 `313.43`，iOS 15.0+，arm64
-- SHA-256：`1f114709e68d0c8476325ad5d7f91774b8759356acc8f8769ea73fc1dad65886`
+- 文件：`TsuXray-0.4.6-build79.ipa`（无签名，适用于 TrollStore / 越狱自签 / 自签工具）
+- 版本：`0.4.6 / build 79`，核心 `313.43`，iOS 15.0+，arm64
+- SHA-256：`d2130668f2b5f180ea7c4ef23c1feceb665af6e96d2890ddee05741b9c123d95`
 - 详细说明：[`docs/ios.md`](docs/ios.md)
 
 ### macOS DMG
@@ -95,6 +95,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ryty1/tsuxray/main/server/in
 - 在线分组分流：连接/更新时拉取远程分组规则并缓存，失败使用内置 v12 规则；分组页可为每组单独选择节点或直连
 - 多路径、`route.default-lane`、懒加载 lane、`cc=auto` 按实测丢包自动开关 Copa、`hello=browser`、`look=quic`、`streams.tcp`
 - 分流诊断（本地规则判定 + `/names` / `/names/try`）、测速、日志详情页一键复制全部日志
+- **设置 → 调试 → 详细日志**：默认关闭保持现有简报日志；打开后 tsubasa/yamabiko 核心写入 `verbose = true` 详细日志（路径试探、握手、FEC、重连等，Xray 普通节点日志级别设为 `debug`），日志页保留上限提升到 4000 行；连接中切换自动重启生效，关闭恢复原状
 - **build 77 起自动隧道地址**：按设备 `identifierForVendor` 稳定派生并持久化 `10.9.0.64-250/24`，IPv6 同步派生 `fd09::<末段十六进制>/64`，不再默认与 Mac/另一台设备共用 `10.9.0.2`；节点链接显式 `ip=` 仍优先
 - 去掉 Antigravity（iOS v13 起）；保留「王者荣耀国际服」v12 规则
 
@@ -298,6 +299,7 @@ bash -n server/install.sh
 
 | 版本 | 主要内容 |
 | --- | --- |
+| **0.4.6 / build 79** | 设置新增「调试 → 详细日志」开关：打开后核心输出 `verbose` 详细日志、日志页多留行数，关闭保持原状；连接中切换自动重连生效 |
 | **0.4.6 / build 78** | 日志详情页左上角新增「复制」按钮，一键复制当前全部日志 |
 | **0.4.6 / build 77** | 多设备自动隧道地址：`10.9.0.64-250/24` + `fd09::N/64`，避免多设备共用 `10.9.0.2`；与 build76 同核心 |
 | **0.4.6 / build 76** | 核心同步 tsubasa / yamabiko 313.43；首访提前建连/流尾速/防火墙修复；适配 `mobile.TunnelControl` / 增量日志；保留全部本地补丁；`look=quic` 可省略 sni；去掉 Antigravity |

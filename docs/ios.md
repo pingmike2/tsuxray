@@ -3,13 +3,26 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.6` → `TsuXray-0.4.6-build78.ipa`。
+下载：Releases 里的 `ios-v0.4.6` → `TsuXray-0.4.6-build79.ipa`。
 
 非官方构建（Unofficial build，changed core）：本项目不是 AFK-in-RL 官方发布，安装包内的 yamabiko / tsubasa 核心包含本地修改；上游 `LICENSE`（PolyForm Noncommercial 1.0.0）与 `NOTICE` 已放在 `ios/core/yamabiko/` 并随 IPA 内的 `TsuXray.app/LICENSE`、`NOTICE` 分发。
 
-当前版本 **0.4.6 / build 78**，隧道核心跟上上游 **yamabiko/tsubasa 313.43**（vendored 在 `ios/core/yamabiko` 与 `ios/core/tsubasa`，本地补丁见下），Xray 跟到 **26.12.22**
+当前版本 **0.4.6 / build 79**，隧道核心跟上上游 **yamabiko/tsubasa 313.43**（vendored 在 `ios/core/yamabiko` 与 `ios/core/tsubasa`，本地补丁见下），Xray 跟到 **26.12.22**
 
-## 0.4.6 / build 78（多设备自动隧道地址）
+## 0.4.6 / build 78（日志页复制按钮）
+
+- 日志详情页左上角新增「复制」按钮，复制当前显示的全部日志；其余同 build 77。
+
+## 0.4.6 / build 79（设置调试开关：详细日志）
+
+- 设置页新增「调试」→「详细日志（调试）」开关，默认关闭，**关闭时保持现有简报日志行为不变**。
+- 打开后：
+  - tsubasa / yamabiko 核心配置写入 `verbose = true`，输出路径试探（`path N ... trial`）、握手、FEC、重连、会话等详细日志；
+  - Xray 普通节点的日志级别设为 `debug`；
+  - 日志页本地保留上限从 400 行提高到 4000 行，方便一次复制完整链路日志。
+- 连接中切换开关会自动重连隧道使配置生效；会增加日志量、磁盘写入和耗电，排查完建议关闭。
+- 日志页仍支持左上角「复制」整页日志，直接粘贴给开发者分析。
+
 
 - 服务端 `-multi` 下每个客户端必须有独立 `tun-addr`，但 iOS 之前固定 `10.9.0.2/24`（IPv6 固定 `fd09::2/64`），和 Mac/另一台 iPhone 同时在线会撞地址，导致服务端警告 `two sessions have the address 10.9.0.2`、回包错发、断流/高丢包/路径只剩 1 条。
 - iOS 现在为本机自动生成并持久化隧道地址 `10.9.0.64-250/24`（按 `identifierForVendor` 稳定派生），IPv6 同步派生 `fd09::<末段十六进制>/64`；同一台设备重启/重装前保持稳定，多台设备不再默认共用 `10.9.0.2`。

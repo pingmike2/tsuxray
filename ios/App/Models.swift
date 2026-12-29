@@ -147,6 +147,7 @@ struct Settings: Codable {
     var fecTarget: String = "0.0005"
     var paths: Int = 4           // 全局多路径并发 1...4，所有节点共用
     var logLevel: Int = 1        // 0 info / 1 warning / 2 error
+    var debugLog: Bool = false   // 调试：打开详细日志（产物见设置页「调试」）
     var providers: [RuleProvider] = []   // Clash rule-providers
 
     static let ruleModes = ["自动分流", "全局代理", "全局直连"]
@@ -156,7 +157,7 @@ struct Settings: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, paths, logLevel, providers
+        case ruleMode, ipv6Mode, manualRules, dnsDirect, dnsProxy, fecTarget, paths, logLevel, debugLog, providers
     }
 
     // 旧版本存下的 JSON 没有 providers 字段，缺的键用默认值
@@ -170,6 +171,7 @@ struct Settings: Codable {
         fecTarget = try c.decodeIfPresent(String.self, forKey: .fecTarget) ?? "0.0005"
         paths = max(1, min(4, try c.decodeIfPresent(Int.self, forKey: .paths) ?? 4))
         logLevel = try c.decodeIfPresent(Int.self, forKey: .logLevel) ?? 1
+        debugLog = try c.decodeIfPresent(Bool.self, forKey: .debugLog) ?? false
         providers = try c.decodeIfPresent([RuleProvider].self, forKey: .providers) ?? []
     }
 }
