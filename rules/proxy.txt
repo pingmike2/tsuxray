@@ -2,6 +2,7 @@
 # 格式: +.域名 = 后缀匹配(含子域); 裸域名 = 精确匹配; # 开头为注释
 # 来源见 README.md (blackmatrix7/ios_rule_script 等公开规则, 精选核心域名)
 # --- YouTube ---
+# 去重(v13): 已被 google.com / googleapis.com / google.dev / microsoft.com 等父后缀覆盖的子域已移除
 +.youtube.com
 +.youtu.be
 +.yt.be
@@ -11,16 +12,10 @@
 +.ggpht.com
 +.gvt1.com
 +.gvt2.com
-+.youtube.googleapis.com
-+.youtubei.googleapis.com
-+.youtubeembeddedplayer.googleapis.com
 +.youtubekids.com
 +.youtubeeducation.com
 +.youtubegaming.com
 +.withyoutube.com
-+.wide-youtube.l.google.com
-+.youtube-ui.l.google.com
-+.video.google.com
 # --- Telegram ---
 +.telegram.org
 +.telegram.me
@@ -106,7 +101,6 @@
 +.google.fr
 +.google.ca
 +.google.com.au
-+.accounts.google.com
 # --- AI ---
 +.openai.com
 +.chatgpt.com
@@ -116,16 +110,11 @@
 +.anthropic.com
 +.claude.ai
 +.claude.com
-+.gemini.google.com
-+.bard.google.com
 +.deepmind.google
 +.generativeai.google
-+.ai.google.dev
-+.makersuite.google.com
 +.perplexity.ai
 +.x.ai
 +.grok.com
-+.copilot.microsoft.com
 +.huggingface.co
 +.hf.co
 +.replicate.com

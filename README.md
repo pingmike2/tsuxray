@@ -13,8 +13,8 @@
 
 | 组件 | 说明 | 当前版本 | 发布文件 |
 | --- | --- | --- | --- |
-| **iOS 客户端 TsuXray** | 支持 tsubasa 隧道与 Xray 核心（同一 Go 运行时） | `0.4.6 / build 79` | `TsuXray-0.4.6-build79.ipa` |
-| **macOS 客户端 Yamabiko** | SwiftUI 外壳 + yamabiko 313.43 核心（含本地修改）+ 本地 Go 面板 | `313.43-split4 / build 24` | `Yamabiko-313.43-macOS-arm64-unofficial-changed-core.dmg` |
+| **iOS 客户端 TsuXray** | 支持 tsubasa 隧道与 Xray 核心（同一 Go 运行时） | `0.4.6 / build 80` | `TsuXray-0.4.6-build80.ipa` |
+| **macOS 客户端 Yamabiko** | SwiftUI 外壳 + yamabiko 313.43 核心（含本地修改）+ 本地 Go 面板 | `313.43-split5 / build 25` | `Yamabiko-313.43-macOS-arm64-unofficial-changed-core.dmg` |
 | **服务端一键脚本** | `tsubasa-tun -mode server` 安装/管理/更新 + 多 VPS Mesh | 核心 `313.43` | [`server/install.sh`](server/install.sh) |
 
 - 发布页：<https://github.com/ryty1/tsuxray/releases/tag/ios-v0.4.6>
@@ -42,17 +42,17 @@
 
 ### iOS IPA
 
-- 文件：`TsuXray-0.4.6-build79.ipa`（无签名，适用于 TrollStore / 越狱自签 / 自签工具）
-- 版本：`0.4.6 / build 79`，核心 `313.43`，iOS 15.0+，arm64
-- SHA-256：`d2130668f2b5f180ea7c4ef23c1feceb665af6e96d2890ddee05741b9c123d95`
+- 文件：`TsuXray-0.4.6-build80.ipa`（无签名，适用于 TrollStore / 越狱自签 / 自签工具）
+- 版本：`0.4.6 / build 80`，核心 `313.43`，在线规则 v13，iOS 15.0+，arm64
+- SHA-256：`be1bc57b8812bfef0c4ef3761acdd30c421d0780494692f4d5fc63e71dc7a77e`
 - 详细说明：[`docs/ios.md`](docs/ios.md)
 
 ### macOS DMG
 
 - 文件：`Yamabiko-313.43-macOS-arm64-unofficial-changed-core.dmg`
   （**非官方构建，核心经过修改**）
-- 应用版本：`313.43-split4 / build 24`，核心 `yamabiko 313.43`，arm64
-- SHA-256：`ac35d5bcceed9319dbd129255cf12781884f1160342c3eb4f8ee49507dbef404`
+- 应用版本：`313.43-split5 / build 25`，核心 `yamabiko 313.43`，arm64，面板内嵌 v13 规则
+- SHA-256：`378be80155068c37ac25f72bbd4f8072ec1b1fcc41635e41f81c48de9a56682c`
 - 包内包含 `LICENSE` / `NOTICE`（DMG 根目录与 `Yamabiko.app/Contents/Resources/`）
 - 详细说明与构建方法：[`macos/README.md`](macos/README.md)
 - 首次打开提示“已损坏”：
@@ -92,12 +92,12 @@ bash <(curl -fsSL https://raw.githubusercontent.com/ryty1/tsuxray/main/server/in
 ### 功能
 
 - 两种节点：**tsubasa 隧道**（yamabiko 核心直接驱动系统适配器）与普通 Xray 节点（Xray-core + hev-socks5-tunnel，支持 vless / vmess / trojan / ss / socks 等）
-- 在线分组分流：连接/更新时拉取远程分组规则并缓存，失败使用内置 v12 规则；分组页可为每组单独选择节点或直连
+- 在线分组分流：连接/更新时拉取远程分组规则并缓存，失败使用上次缓存；当前规则 v13（2026-12-29 去重）；分组页可为每组单独选择节点或直连
 - 多路径、`route.default-lane`、懒加载 lane、`cc=auto` 按实测丢包自动开关 Copa、`hello=browser`、`look=quic`、`streams.tcp`
 - 分流诊断（本地规则判定 + `/names` / `/names/try`）、测速、日志详情页一键复制全部日志
 - **设置 → 调试 → 详细日志**：默认关闭保持现有简报日志；打开后 tsubasa/yamabiko 核心写入 `verbose = true` 详细日志（路径试探、握手、FEC、重连等，Xray 普通节点日志级别设为 `debug`），日志页保留上限提升到 4000 行；连接中切换自动重启生效，关闭恢复原状
 - **build 77 起自动隧道地址**：按设备 `identifierForVendor` 稳定派生并持久化 `10.9.0.64-250/24`，IPv6 同步派生 `fd09::<末段十六进制>/64`，不再默认与 Mac/另一台设备共用 `10.9.0.2`；节点链接显式 `ip=` 仍优先
-- 去掉 Antigravity（iOS v13 起）；保留「王者荣耀国际服」v12 规则
+- 去掉 Antigravity（iOS v13 起）；保留「王者荣耀国际服」规则（v13 去重）
 
 ### 安装与使用
 
@@ -197,8 +197,9 @@ tsubasa://密码@服务器:端口?transport=faketcp-auto&look=quic&sni=www.fastl
 
 规则源与说明：[`rules/README.md`](rules/README.md)。
 
-- 在线规则 v12（iOS 与 macOS 面板共用规则源）：
+- 在线规则 **v13**（iOS 与 macOS 面板共用规则源；2026-12-29 去重，分组表 631 → 479 条）：
   全球拦截 → 应用净化 → 王者荣耀国际服（`honor-of-kings`）→ 全球直连 → 微软服务 → 苹果服务 → 电报信息 → OpenAI → Antigravity → 油管视频 → 奈飞视频 → TikTok → 国外媒体
+- 规则去重：删除组内被父级 `DOMAIN-SUFFIX` / 同组 `DOMAIN-KEYWORD` 覆盖的重复项、跨组重复项（如 Antigravity/YouTube 的 `142.250.0.0/15`、重复的 `GEOIP,CN`），保留有意的更具体覆盖（App净化在 `qq.com/baidu.com` 中拦截追踪子域、微软更新直连等）；详见 `rules/README.md`
 - 苹果服务默认直连；分组页可为每组选节点 / 直连；未命中规则走首页当前节点
 - `route.rules` 名称规则、`cidr` 规则、`route.direct` / `route.domestic` 在 TUN 与本地代理补丁中均生效
 - DNS 规则判定：`verdict`（direct/proxy/block/domestic/foreign）、`by`（命中的规则）、`asked`（解析器）可在诊断页/控台 `/names` 查看
@@ -299,6 +300,7 @@ bash -n server/install.sh
 
 | 版本 | 主要内容 |
 | --- | --- |
+| **0.4.6 / build 80** | 在线规则 v13 去重（631→479 条）；`RuleParser` / `RuleExpander` 同类型同值只保留第一条，消除旧缓存/旧配置跨组重复导致的 Xray/yamabiko 判定不一致 |
 | **0.4.6 / build 79** | 设置新增「调试 → 详细日志」开关：打开后核心输出 `verbose` 详细日志、日志页多留行数，关闭保持原状；连接中切换自动重连生效 |
 | **0.4.6 / build 78** | 日志详情页左上角新增「复制」按钮，一键复制当前全部日志 |
 | **0.4.6 / build 77** | 多设备自动隧道地址：`10.9.0.64-250/24` + `fd09::N/64`，避免多设备共用 `10.9.0.2`；与 build76 同核心 |
@@ -313,6 +315,7 @@ bash -n server/install.sh
 
 | 版本 | 主要内容 |
 | --- | --- |
+| **313.43-split5 / build 25** | 面板内嵌规则升级 v13 去重（631→479 条）；「更新远程规则」/ 默认规则写入按同类型同值首条优先，旧配置过期重复项不再覆盖现行规则 |
 | **313.43-split4 / build 24** | 非官方 DMG 改名 `...-unofficial-changed-core.dmg`；源码/安装包补齐 `LICENSE`/`NOTICE`；TUN 启动刷新 DNS 缓存（修复 TUN 域名规则失效） |
 | 313.43-split2 / build 22 | TUN 策略组 `direct`/`block`/`reject`/`proxy` 正确生效（修复 TUN 分流无效）；本地代理/多路径显示 |
 | 313.43-split1 / build 21 | 核心同步 313.43；`core.patch` 重做；面板字段 `names.at-once`、`route.default-lane` |

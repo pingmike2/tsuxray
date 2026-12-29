@@ -1,8 +1,5 @@
 # TsuXray 在线分流 - REJECT (广告/追踪, classical 格式)
-DOMAIN-SUFFIX,doubleclick.net
-DOMAIN-SUFFIX,doubleclick.com
-DOMAIN-SUFFIX,googlesyndication.com
-DOMAIN-SUFFIX,googleadservices.com
+# 去重(v13): 与组内 DOMAIN-KEYWORD(doubleclick/googlesyndication/adservice) 重复的后缀已移除
 DOMAIN-SUFFIX,google-analytics.com
 DOMAIN-SUFFIX,adnxs.com
 DOMAIN-SUFFIX,adsrvr.org

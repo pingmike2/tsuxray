@@ -3,15 +3,17 @@
 安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.6` → `TsuXray-0.4.6-build79.ipa`。
+下载：Releases 里的 `ios-v0.4.6` → `TsuXray-0.4.6-build80.ipa`。
 
 非官方构建（Unofficial build，changed core）：本项目不是 AFK-in-RL 官方发布，安装包内的 yamabiko / tsubasa 核心包含本地修改；上游 `LICENSE`（PolyForm Noncommercial 1.0.0）与 `NOTICE` 已放在 `ios/core/yamabiko/` 并随 IPA 内的 `TsuXray.app/LICENSE`、`NOTICE` 分发。
 
-当前版本 **0.4.6 / build 79**，隧道核心跟上上游 **yamabiko/tsubasa 313.43**（vendored 在 `ios/core/yamabiko` 与 `ios/core/tsubasa`，本地补丁见下），Xray 跟到 **26.12.22**
+当前版本 **0.4.6 / build 80**，隧道核心跟上上游 **yamabiko/tsubasa 313.43**（vendored 在 `ios/core/yamabiko` 与 `ios/core/tsubasa`，本地补丁见下），Xray 跟到 **26.12.22**；在线规则 **v13**（2026-12-29 去重）。
 
-## 0.4.6 / build 78（日志页复制按钮）
+## 0.4.6 / build 80（规则 v13 去重）
 
-- 日志详情页左上角新增「复制」按钮，复制当前显示的全部日志；其余同 build 77。
+- 规则源 v13：13 张分组表从 631 条去重到 **479 条**（详见 `rules/README.md`）：删除组内被父级后缀/同组关键词覆盖的重复项、跨组重复项（Antigravity/YouTube 重复的 `142.250.0.0/15`、荣誉组重复的 `GEOIP,CN` 等），保留有意的更具体覆盖（App 净化拦截 `qq.com/baidu.com` 追踪子域、微软更新直连）。
+- 运行时兜底：`RuleParser` / `RuleExpander` 按「同类型同值只保留第一条（从上往下先命中先用）」去重；旧缓存/旧配置里的重复规则不会再出现 Xray 与 yamabiko 判定不一致（Xray 首条命中、yamabiko 同后缀后写覆盖）。
+- 连接时仍会自动拉取最新远程规则；也可在规则页手动「下载/更新全部规则」。
 
 ## 0.4.6 / build 79（设置调试开关：详细日志）
 
@@ -23,6 +25,11 @@ CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未�
 - 连接中切换开关会自动重连隧道使配置生效；会增加日志量、磁盘写入和耗电，排查完建议关闭。
 - 日志页仍支持左上角「复制」整页日志，直接粘贴给开发者分析。
 
+## 0.4.6 / build 78（日志页复制按钮）
+
+- 日志详情页左上角新增「复制」按钮，复制当前显示的全部日志；其余同 build 77。
+
+## 0.4.6 / build 77（多设备自动隧道地址）
 
 - 服务端 `-multi` 下每个客户端必须有独立 `tun-addr`，但 iOS 之前固定 `10.9.0.2/24`（IPv6 固定 `fd09::2/64`），和 Mac/另一台 iPhone 同时在线会撞地址，导致服务端警告 `two sessions have the address 10.9.0.2`、回包错发、断流/高丢包/路径只剩 1 条。
 - iOS 现在为本机自动生成并持久化隧道地址 `10.9.0.64-250/24`（按 `identifierForVendor` 稳定派生），IPv6 同步派生 `fd09::<末段十六进制>/64`；同一台设备重启/重装前保持稳定，多台设备不再默认共用 `10.9.0.2`。

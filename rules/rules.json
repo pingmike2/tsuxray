@@ -1,6 +1,6 @@
 {
-  "version": 12,
-  "updated": "2026-12-28",
+  "version": 13,
+  "updated": "2026-12-29",
   "groups": [
     {
       "name": "全球直连",
@@ -9,7 +9,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/global-direct.txt",
       "behavior": "classical",
       "action": "DIRECT",
-      "count": 147,
+      "count": 132,
       "selectable": false
     },
     {
@@ -19,7 +19,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/global-reject.txt",
       "behavior": "classical",
       "action": "REJECT",
-      "count": 17,
+      "count": 13,
       "selectable": false
     },
     {
@@ -29,7 +29,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/app-purify.txt",
       "behavior": "classical",
       "action": "REJECT",
-      "count": 15,
+      "count": 14,
       "selectable": false
     },
     {
@@ -49,7 +49,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/apple.txt",
       "behavior": "classical",
       "action": "苹果服务",
-      "count": 226,
+      "count": 96,
       "selectable": true
     },
     {
@@ -79,7 +79,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/antigravity.txt",
       "behavior": "classical",
       "action": "Antigravity",
-      "count": 7,
+      "count": 6,
       "selectable": true
     },
     {
@@ -129,7 +129,7 @@
       "url": "https://raw.githubusercontent.com/ryty1/tsuxray/main/rules/groups/honor-of-kings.txt",
       "behavior": "classical",
       "action": "王者荣耀国际服",
-      "count": 14,
+      "count": 13,
       "selectable": true
     }
   ],
@@ -163,8 +163,8 @@
   },
   "merged_legacy_online": {
     "source": "Loyalsoldier/clash-rules release (原 IPA 默认预设四表 + GEOSITE 行)",
-    "apple.txt": "165 条 -> groups/apple.txt (苹果服务, 默认直连)",
-    "icloud.txt": "53 条 -> groups/apple.txt (去重后苹果服务共 225 条)",
+    "apple.txt": "165 条 + icloud.txt 53 条 -> groups/apple.txt（去重并移除被同组后缀/全球直连/应用净化覆盖的子域后 96 条）",
+    "icloud.txt": "53 条 -> groups/apple.txt（合并去重后苹果服务共 96 条）",
     "lancidr.txt": "28 条 -> groups/global-direct.txt (与原局域网 CIDR 去重, 新增 21 条)",
     "cncidr.txt": "5404 条不逐条嵌入: groups/global-direct.txt 的 GEOIP,CN + tsubasa 核心 domestic=cn 内置约5500条CN网段为等价表; 逐条展开会重复占 50MB 扩展内存",
     "GEOSITE,category-ads-all": "-> groups/global-reject.txt",
@@ -172,7 +172,8 @@
     "GEOIP,cn": "已在 groups/global-direct.txt",
     "MATCH,PROXY": "-> 无兜底组 (v10 去掉漏网之鱼): 未命中任何分组走首页选中的节点"
   },
-  "ip_rules": "同名组补 IP-CIDR,no-resolve (Telegram/YouTube/Netflix/TikTok/Microsoft/Apple/国外媒体/Antigravity/王者荣耀国际服); v12 王者荣耀国际服带 43.132.0.0/16 与 183.192.0.0/16 两个 IP 段, 并在行内写 GEOIP,CN,DIRECT 保证其余国内 IP 仍直连; 其他 GEOIP 会误伤不加 (Xray geoip.dat 也没有 SG/HK 等国家数据, 用了会加载失败); OpenAI 走共享 CDN 无专属段不加",
+  "ip_rules": "同名组补 IP-CIDR,no-resolve (Telegram/YouTube/Netflix/TikTok/Microsoft/Apple/国外媒体/王者荣耀国际服); v13 去重: antigravity 不再重复 142.250.0.0/15（由油管视频统一匹配，避免抢占 YouTube IP）, 王者荣耀国际服不再重复 GEOIP,CN,DIRECT（由全球直连 GEOIP,CN / 核心 domestic=cn 承载）; 其他 GEOIP 会误伤不加 (Xray geoip.dat 也没有 SG/HK 等国家数据, 用了会加载失败); OpenAI 走共享 CDN 无专属段不加",
   "removed_groups": "v9 去掉 IP检测(ip-check 14条) 与 节点选择(node-select 110条); v10 去掉漏网之鱼兜底组(MATCH): 未被其他组覆盖的流量走首页选中的节点, 不再单独选节点; v11 去掉谷歌FCM(google-fcm 10条, iOS 推送走 APNs 无必要): 其域名/IP 未被其他组覆盖的走首页节点",
-  "fallback": "无兜底组: 13 张分组表从上往下先命中先用, 都没命中走首页选中的节点 (自动分流的国内直连/局域网直连仍在分组规则与模式默认里先判)"
+  "fallback": "无兜底组: 13 张分组表从上往下先命中先用, 都没命中走首页选中的节点 (自动分流的国内直连/局域网直连仍在分组规则与模式默认里先判)",
+  "dedup": "v13 去重: 组内被父级 DOMAIN-SUFFIX 或同组 DOMAIN-KEYWORD 覆盖的子域删除; 跨组精确重复删除（保留主组）; 被更早组明确覆盖的 Apple 子域从 apple 移除; 仍保留的跨组子域规则是有意的更具体覆盖: app-purify 的 bugly.qq.com/mobads.baidu.com/adapi.qq.com（在 qq.com/baidu.com 直连中拦截）与 global-direct 的 delivery.mp.microsoft.com（微软更新直连）"
 }

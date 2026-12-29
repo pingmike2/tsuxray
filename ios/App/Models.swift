@@ -200,9 +200,10 @@ struct NodeGroup: Codable, Identifiable, Hashable {
     }
 }
 
-/// 在线分流策略组（与仓库 rules/rules.json v12 一致，顺序即匹配顺序）。
-/// v12/build71: 新增王者荣耀国际服组（域名 + IP-CIDR + GEOIP,CN 直连），排在
-/// 全球直连之前；域名/共享服务见仓库 rules/groups/honor-of-kings.txt。
+/// 在线分流策略组（与仓库 rules/rules.json v13 一致，顺序即匹配顺序）。
+/// v13: 规则去重（组内父子后缀/关键词重复、跨组重复项已清理，详见 rules/README.md）。
+/// v12/build71: 新增王者荣耀国际服组（域名 + IP-CIDR），排在
+/// 全球直连之前；非 HoK 的国内 IP 由全球直连 GEOIP,CN 直连。域名/共享服务见 rules/groups/honor-of-kings.txt。
 /// v11/build67: 去掉谷歌FCM组（iOS 推送走 APNs，FCM 无必要），其流量走首页节点。
 /// v10/build64: 去掉漏网之鱼兜底组——没有兜底分组，未命中任何分组的
 /// 流量直接走首页选中的节点（tsubasa 核心默认出口 / Xray 首个出站 proxy）。
@@ -216,7 +217,7 @@ enum OnlineRuleGroups {
     static let specs: [Spec] = [
         Spec(name: "全球拦截", slug: "global-reject", behavior: "classical", action: "REJECT"),
         Spec(name: "应用净化", slug: "app-purify", behavior: "classical", action: "REJECT"),
-        // build71/v12: 王者荣耀国际服（HoK Global）；排在 全球直连 前，GEOIP,CN,DIRECT 行仍保国内 IP 直连
+        // v12: 王者荣耀国际服（HoK Global）；排在 全球直连 前，其余国内 IP 由全球直连 GEOIP,CN / 核心 domestic=cn 直连
         Spec(name: "王者荣耀国际服", slug: "honor-of-kings", behavior: "classical", action: "王者荣耀国际服"),
         // build55: 全球直连转 classical，合并 IPA 原内置的局域网 CIDR 与 GEOIP,CN
         Spec(name: "全球直连", slug: "global-direct", behavior: "classical", action: "DIRECT"),
@@ -466,7 +467,9 @@ enum RuleParser {
             let line = String(raw).trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
             let rule = try parseLine(line, number: index + 1)
-            let key = "\(rule.kind.rawValue),\(rule.value),\(rule.action)"
+            // 同类型同值只留第一条（从上往下先命中先用）：即使动作不同，
+            // 后面的同值规则也不会被 Xray 命中；去掉它也让 yamabiko 行为一致。
+            let key = "\(rule.kind.rawValue),\(rule.value)"
             if seen.insert(key).inserted { out.append(rule) }
         }
         return out
@@ -625,9 +628,15 @@ enum RuleExpander {
     {
         var out: [ManualRule] = []
         var warnings: [String] = []
-        var seenExpanded = Set<String>()
+        // 同类型同值只留第一条（从上往下先命中先用）：既去掉跨组重复项，
+        // 也让 Xray 与 yamabiko（同后缀后者覆盖前者）对重复规则判定一致。
+        var seenKeys = Set<String>()
         for rule in input {
-            guard rule.kind == .ruleSet else { out.append(rule); continue }
+            guard rule.kind == .ruleSet else {
+                let key = "\(rule.kind.rawValue),\(rule.value)"
+                if seenKeys.insert(key).inserted { out.append(rule) }
+                continue
+            }
             guard let provider = providers.first(where: {
                 $0.name.caseInsensitiveCompare(rule.value) == .orderedSame
             }) else {
@@ -645,7 +654,6 @@ enum RuleExpander {
                 warnings.append("RULE-SET \(provider.name): \(lines.count) 条，超过上限 \(maxPerProvider) 条，已跳过")
                 continue
             }
-            var added = 0
             for line in lines {
                 if out.count >= maxTotal {
                     warnings.append("规则总数超过 \(maxTotal) 条，后面的已忽略")
@@ -653,14 +661,10 @@ enum RuleExpander {
                 }
                 guard let parsed = providerRule(line, behavior: provider.behavior, action: rule.action)
                 else { continue }
-                // 合并后的表之间有重叠(apple/icloud 与全球直连的 mzstatic 等):
-                // 同类同值同动作的展开规则只留第一条, 省扩展内存, 语义不变。
-                let key = "\(parsed.kind.rawValue),\(parsed.value),\(parsed.action)"
-                guard seenExpanded.insert(key).inserted else { continue }
+                let key = "\(parsed.kind.rawValue),\(parsed.value)"
+                guard seenKeys.insert(key).inserted else { continue }
                 out.append(parsed)
-                added += 1
             }
-            _ = added
         }
         return (out, warnings)
     }

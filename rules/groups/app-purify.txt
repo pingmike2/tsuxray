@@ -1,8 +1,8 @@
 # TsuXray 在线分流 - 应用净化 (REJECT)
 # 格式: classical
+# 去重: 与组内 DOMAIN-KEYWORD(admob) 重复的后缀已移除
 DOMAIN-KEYWORD,adsdk
 DOMAIN-KEYWORD,admob
-DOMAIN-SUFFIX,admob.com
 DOMAIN-SUFFIX,appsflyer.com
 DOMAIN-SUFFIX,adjust.com
 DOMAIN-SUFFIX,branch.io
