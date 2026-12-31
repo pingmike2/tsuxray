@@ -1,12 +1,24 @@
-# TsuXray iOS
+# TsuBasa iOS（仓库 tsuxray）
 
-安卓版 TsuXray 的 iOS 重构：同一个客户端软件，两种节点，iOS 15.0+，arm64。
+安卓版 Tsuxray 的 iOS 重构：tsubasa 隧道客户端，iOS 15.0+，arm64。0.4.7 起显示名 TsuBasa，Xray 已移除。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.6` → `TsuXray.ipa`。
+下载：Releases 里的 `ios-v0.4.7` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
 
-当前版本 **0.4.6 / build 22**，隧道核心跟上上游 **tsubasa / yamabiko 313.43**，Xray 跟到 **26.12.22**
-（`github.com/xtls/libxray` `v1.261222.0`）。
+当前版本 **0.4.7 / build 23**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
+
+## 0.4.7 跟到 314.03 + Mesh + 去掉 Xray + 改名 TsuBasa
+
+- 核心升 **tsubasa / yamabiko 314.03**，本地补丁照旧（`route.default-lane` 兜底泳道、
+  `hello=browser`、wake stats 之外的 313/314 兼容层）。
+- **iOS 移除 Xray**：不再有 libXray / HevSocks5Tunnel / Xray UI 与配置，只剩 yamabiko 一条路；
+  CI 也不再下载 tun2socks 与 geoip/geosite 数据。普通 VLESS/VMess 节点不再能建。
+- **显示名改 TsuBasa**，换新图标（marmot）。工程名、bundle id（`cc.bgb.tsuxray`）保持不动，
+  升级不会变成另一个 App。
+- **新增 Mesh 页**：`/mesh`、`/mesh/join`、`/mesh/new`、`/mesh/leave`、切换 mesh 出口，
+  走隧道扩展的控制面。只能在 TUN/隧道模式下用。
+- 适配 314 的 `mobile.TunnelControl` 返回类型与 `appengine` 移除（`approute` 接口变了）。
+- 版本号口径：go.mod 的 `v1.314.3` ↔ 上游 tag `v314.03`，workflow 会把次版本补成两位写进关于页。
 
 ## 0.4.6 跟到 313.43 + 在线规则 v13
 

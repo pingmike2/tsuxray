@@ -183,6 +183,10 @@ func (a flowAdapter) ChangeSettings(settings string) {
 	Trace("go: ChangeSettings ignored (no mesh / exit always set): " + settings)
 }
 
+// MemoryLeft is yamabiko 313.70+'s PacketFlow addition: how many more bytes
+// the system lets this extension take.
+func (a flowAdapter) MemoryLeft() int64 { return availableMemory() }
+
 // hold keeps the descriptor alive for the life of the process: the tunnel
 // owns it now, and the Go runtime should not be given it to close.
 var _ = os.Stderr

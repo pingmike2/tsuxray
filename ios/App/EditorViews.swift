@@ -8,15 +8,16 @@ struct NodeEditorView: View {
     @State private var node: Node
     @State private var isNew: Bool
     @State private var shareText: String?
+    @State private var customSNI: Bool
+    private let customSNITag = "__custom__"
 
-    private let types = ["tsubasa", "vless", "vmess", "trojan", "ss", "socks"]
-    private let networks = ["tcp", "ws", "grpc", "http"]
-    private let securities = ["", "tls", "reality"]
-    private let transports = ["auto", "udp", "faketcp", "faketcp-auto"] // 312 无 tcp 通道，旧 tcp 导入时归一 faketcp
+    private let types = ["tsubasa"]
+    private let transports = ["udp", "faketcp", "faketcp-auto"]
 
     init(node: Node) {
         _node = State(initialValue: node)
         _isNew = State(initialValue: node.server.isEmpty)
+        _customSNI = State(initialValue: !node.sni.isEmpty && !Node.builtinSNIs.contains(node.sni))
     }
 
     var body: some View {
@@ -43,23 +44,7 @@ struct NodeEditorView: View {
                     Section(header: Text("tsubasa 隧道")) {
                         SecureField("密码", text: $node.password)
                         Toggle("FEC 前向纠错", isOn: $node.fec)
-                        Toggle("混淆 obfs", isOn: $node.obfs)
-                            .disabled(!node.look.isEmpty)
-                        if !node.look.isEmpty {
-                            Text("开着 look 伪装时混淆不生效（两者不共用）")
-                                .font(.caption).foregroundColor(.secondary)
-                        }
                         Toggle("Streams (TCP 绕 FEC)", isOn: $node.streams)
-                        Picker("Copa 拥塞控制", selection: Binding(
-                            get: { node.ccMode }, set: { node.ccMode = $0 })) {
-                            Text("自动").tag("auto")
-                            Text("开").tag("on")
-                            Text("关").tag("off")
-                        }
-                        if node.ccMode == "auto" {
-                            Text("自动：按上次实测丢包决定，丢包 ≥2% 开 Copa，没数据关（默认关）")
-                                .font(.caption).foregroundColor(.secondary)
-                        }
                         Picker("传输", selection: $node.transport) {
                             ForEach(transports, id: \.self) { Text($0).tag($0) }
                         }
@@ -67,99 +52,35 @@ struct NodeEditorView: View {
                     Section(
                         header: Text("look 伪装 / 313 服务端"),
                         footer: Text("""
-                        look：QUIC 伪装。开着时混淆不生效（两者不共用），服务端 313.43 一键脚本默认开启。
-                        伪装域名可留空：313.43 客户端按密码+服务器自动从 16 个 HTTP/3 站点选站并在被拦时换站/换端口。
+                        look：QUIC 伪装，313.71 一键脚本固定开启。
+                        伪装域名默认「自动」：客户端按密码+服务器从 29 个 Akamai HTTP/3 站点选站并在被拦时换站/换端口；
+                        也可从下拉列表固定一个 Akamai 站点，或选「自定义…」填写其它 HTTP/3 域名。
                         """)) {
                         Picker("伪装 look", selection: $node.look) {
                             Text("关").tag("")
                             Text("quic (UDP，推荐)").tag("quic")
                             Text("tls (TCP)").tag("tls")
                         }
-                        Toggle("浏览器 hello (hello=browser)", isOn: Binding(
-                            get: { node.helloBrowser }, set: { node.helloBrowser = $0 }))
-                            .disabled(node.look.isEmpty)
-                        if node.look.isEmpty {
-                            Text("hello 只在 look 伪装开着时生效；服务端升到 313 后打开")
-                                .font(.caption).foregroundColor(.secondary)
-                        } else if node.helloBrowser {
-                            Text("连接与节点探测都按浏览器式 hello 握手（服务端需 313）")
-                                .font(.caption).foregroundColor(.secondary)
+                        Picker("伪装域名 (sni)", selection: Binding(
+                            get: { customSNI ? customSNITag : node.sni },
+                            set: { v in
+                                if v == customSNITag {
+                                    customSNI = true
+                                    if Node.builtinSNIs.contains(node.sni) { node.sni = "" }
+                                } else {
+                                    customSNI = false
+                                    node.sni = v
+                                }
+                            })) {
+                            Text("自动").tag("")
+                            ForEach(Node.builtinSNIs, id: \.self) { Text($0).tag($0) }
+                            Text("自定义…").tag(customSNITag)
                         }
-                        TextField("伪装域名 (sni，留空=自动选站)", text: $node.sni)
-                            .autocapitalization(.none).disableAutocorrection(true)
-                            .disabled(node.look.isEmpty)
-                        if node.look == "quic" && node.effectiveSNI != node.sni {
-                            Text("313.43: google/youtube/facebook 域名易被拦截，连接时改用自动选站（留空）")
-                                .font(.caption).foregroundColor(.secondary)
+                        .disabled(node.look.isEmpty)
+                        if customSNI && !node.look.isEmpty {
+                            TextField("自定义 sni 域名（勿用 google/youtube/facebook）", text: $node.sni)
+                                .autocapitalization(.none).disableAutocorrection(true)
                         }
-                        TextField("端口跳跃 hop（如 10m，空=关）", text: $node.hop)
-                            .autocapitalization(.none).disableAutocorrection(true)
-                        TextField("上行限速 max-rate（如 30M，空=不限）", text: $node.maxRate)
-                            .autocapitalization(.none).disableAutocorrection(true)
-                        SecureField("中转密码 via（空=直连）", text: $node.via)
-                    }
-                }
-
-                if node.type == "vless" || node.type == "vmess" || node.type == "trojan" {
-                    Section(header: Text("协议")) {
-                        if node.type != "trojan" {
-                            TextField("UUID", text: $node.uuid)
-                                .autocapitalization(.none)
-                                .disableAutocorrection(true)
-                        }
-                        if node.type == "trojan" {
-                            SecureField("密码", text: $node.password)
-                        }
-                        if node.type == "vmess" {
-                            HStack {
-                                Text("alterId")
-                                TextField("0", value: $node.alterId, formatter: NumberFormatter())
-                                    .keyboardType(.numberPad)
-                                    .multilineTextAlignment(.trailing)
-                            }
-                            TextField("加密 (auto / aes-128-gcm …)", text: $node.method)
-                                .autocapitalization(.none)
-                        }
-                        if node.type == "vless" {
-                            TextField("flow (xtls-rprx-vision)", text: $node.flow)
-                                .autocapitalization(.none)
-                        }
-                        Picker("传输层", selection: $node.network) {
-                            ForEach(networks, id: \.self) { Text($0).tag($0) }
-                        }
-                        Picker("安全", selection: $node.security) {
-                            ForEach(securities, id: \.self) { Text($0.isEmpty ? "none" : $0).tag($0) }
-                        }
-                        TextField("SNI", text: $node.sni)
-                            .autocapitalization(.none)
-                        TextField("path / serviceName", text: $node.path)
-                            .autocapitalization(.none)
-                        TextField("Host", text: $node.host)
-                            .autocapitalization(.none)
-                        if node.security == "reality" {
-                            TextField("publicKey (pbk)", text: $node.publicKey)
-                                .autocapitalization(.none)
-                            TextField("shortId (sid)", text: $node.shortId)
-                                .autocapitalization(.none)
-                            TextField("fingerprint (fp)", text: $node.fingerprint)
-                                .autocapitalization(.none)
-                        }
-                    }
-                }
-
-                if node.type == "ss" {
-                    Section(header: Text("Shadowsocks")) {
-                        TextField("method", text: $node.method)
-                            .autocapitalization(.none)
-                        SecureField("密码", text: $node.password)
-                    }
-                }
-
-                if node.type == "socks" {
-                    Section(header: Text("SOCKS")) {
-                        TextField("用户名（可空）", text: $node.username)
-                            .autocapitalization(.none)
-                        SecureField("密码（可空）", text: $node.password)
                     }
                 }
 
@@ -309,7 +230,6 @@ struct SettingsView: View {
 
                 Section(header: Text("关于")) {
                     HStack { Text("隧道核心"); Spacer(); Text("yamabiko \(TsuxrayTsubasaVersion())") }
-                    HStack { Text("普通节点核心"); Spacer(); Text("Xray \(TsuxrayXrayVersion())") }
                 }
             }
             .navigationTitle("设置")

@@ -37,10 +37,11 @@ import (
 // which any may ask, and GET /things what there is on this one for those that may open it.
 
 // keeps is what other machines may ask of this yamabiko: all that its own panel may, but
-// for its end, after which nobody would reach it.
+// for its end, after which nobody would reach it, and who is in the network: a machine that
+// may see to this one is not for that as much there as this one is.
 func keeps(control http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if slices.Contains([]string{"/quit", "/service", "/take"}, r.URL.Path) {
+		if slices.Contains([]string{"/quit", "/service", "/take"}, r.URL.Path) || r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path+"/", "/mesh/") {
 			http.Error(w, "not from another machine", http.StatusForbidden)
 			return
 		}
@@ -168,6 +169,12 @@ func (a *afar) handle(mux *http.ServeMux) {
 			},
 			Transport:     t,
 			FlushInterval: -1,
+			ModifyResponse: func(got *http.Response) error {
+				if got.StatusCode/100 == 3 { // who asks here would go there, and "there" is this machine's own control interface
+					return errors.New("it answers " + got.Status + ", as nothing of ours does")
+				}
+				return nil
+			},
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				http.Error(w, r.PathValue("name")+": "+err.Error(), http.StatusBadGateway)
 			},

@@ -14,6 +14,8 @@ struct ContentView: View {
                 .tabItem { Label("节点", systemImage: "list.bullet.rectangle") }
             GroupsView()
                 .tabItem { Label("分组", systemImage: "square.stack.3d.up") }
+            MeshView()
+                .tabItem { Label("组网", systemImage: "network") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
@@ -75,7 +77,7 @@ struct HomeView: View {
                         }
                         .padding(.vertical, 4)
                     } else {
-                        Text("还没有节点，去「节点」页粘贴 tsubasa:// 或 vless:// 链接")
+                        Text("还没有节点，去「节点」页粘贴 tsubasa:// 链接")
                             .foregroundColor(.secondary)
                     }
                 }
@@ -174,7 +176,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .navigationTitle("TsuXray")
+            .navigationTitle("TsuBasa")
             .sheet(isPresented: $showLog) {
                 LogView().environmentObject(tunnel)
             }
@@ -482,7 +484,7 @@ struct NodesView: View {
                     Menu {
                         Button("清除延迟结果") { tunnel.clearLatency() }
                         Button("手动添加") { editing = Node() }
-                        ForEach(["tsubasa", "vless", "vmess", "trojan", "ss", "socks"], id: \.self) { type in
+                        ForEach(["tsubasa"], id: \.self) { type in
                             Button(type.uppercased()) {
                                 var node = Node()
                                 node.type = type

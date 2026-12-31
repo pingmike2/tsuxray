@@ -73,10 +73,10 @@ rules = [%s]
 	StopTsubasa()
 
 	withV6 := build([]string{`"suffix,ok.example,direct"`, `"cidr,::/127,direct"`})
-	if _, err := StartTsubasa(withV6, t.TempDir(), &flow{}); err == nil {
-		StopTsubasa()
-		t.Fatalf("v6 cidr rule unexpectedly accepted; ConfigBuilder can stop filtering IPv6")
+	if _, err := StartTsubasa(withV6, t.TempDir(), &flow{}); err != nil {
+		t.Fatalf("313.71 accepts IPv6 cidr rules now; unexpected failure: %v", err)
 	} else {
-		t.Logf("expected failure: %v", err)
+		StopTsubasa()
+		t.Logf("IPv6 cidr rule accepted by yamabiko 313.71 (ConfigBuilder may keep filtering)")
 	}
 }

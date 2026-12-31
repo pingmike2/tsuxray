@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/AFK-in-RL/tsubasa/anew"
 	"github.com/AFK-in-RL/tsubasa/conf"
+	"github.com/AFK-in-RL/tsubasa/local"
 )
 
 // yamabiko as a service of Windows: started with the system, started again
@@ -98,7 +98,7 @@ func installService(config, user string) error {
 	if err != nil {
 		return err
 	}
-	if err := makeOwn(data, sid); err != nil {
+	if err := local.MakeOwn(data, fileRights(sid)); err != nil {
 		return err
 	}
 	if kept, err := openLogFile(filepath.Join(data, "yamabiko.log")); err == nil {
@@ -180,7 +180,7 @@ func installService(config, user string) error {
 	if err := s.SetRecoveryActions([]mgr.RecoveryAction{restart(time.Second), restart(5 * time.Second), restart(30 * time.Second)}, 3600); err != nil {
 		return err
 	}
-	if err := secure(serviceName, windows.SE_SERVICE, serviceRights(sid)); err != nil {
+	if err := local.Secure(serviceName, windows.SE_SERVICE, serviceRights(sid)); err != nil {
 		return err
 	}
 	if err := s.Start(); err != nil {
@@ -283,65 +283,12 @@ func socketRights(user string) string {
 
 // giveToUser gives a socket to the user the service was installed for.
 func giveToUser(path string) error {
-	return secure(path, windows.SE_FILE_OBJECT, socketRights(serviceRun.user))
+	return local.Secure(path, windows.SE_FILE_OBJECT, socketRights(serviceRun.user))
 }
 
 func serviceRights(user *windows.SID) string {
 	const all = "CCDCLCSWRPWPDTLOCRSDRCWDWO"
 	return "D:(A;;" + all + ";;;SY)(A;;" + all + ";;;BA)(A;;CCLCSWRPWPLOCRRC;;;" + user.String() + ")"
-}
-
-func secure(object string, kind windows.SE_OBJECT_TYPE, sddl string) error {
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	what := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION)
-	if strings.HasPrefix(sddl, "D:P") {
-		what |= windows.PROTECTED_DACL_SECURITY_INFORMATION
-	}
-	return windows.SetNamedSecurityInfo(object, kind, what, nil, nil, dacl, nil)
-}
-
-// makeOwn makes dir the service's: made with its rights, so that there is no
-// moment without them. One that somebody made before is not trusted to be a
-// plain directory, nor what is in it to be the service's: an administrator
-// must own it, or it is moved out of the way.
-func makeOwn(dir string, user *windows.SID) error {
-	sd, err := windows.SecurityDescriptorFromString("O:BA" + fileRights(user))
-	if err != nil {
-		return err
-	}
-	if fi, err := os.Lstat(dir); err == nil {
-		if owned := ownedByAdministrators(dir); !fi.IsDir() || !owned {
-			if err := os.Rename(dir, fmt.Sprintf("%s.%d", dir, time.Now().Unix())); err != nil {
-				return err
-			}
-		}
-	}
-	name, err := windows.UTF16PtrFromString(dir)
-	if err != nil {
-		return err
-	}
-	sa := &windows.SecurityAttributes{SecurityDescriptor: sd}
-	sa.Length = uint32(unsafe.Sizeof(*sa))
-	if err := windows.CreateDirectory(name, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return err
-	}
-	return secure(dir, windows.SE_FILE_OBJECT, fileRights(user))
-}
-
-func ownedByAdministrators(path string) bool {
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-	if err != nil {
-		return false
-	}
-	owner, _, err := sd.Owner()
-	return err == nil && (owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid))
 }
 
 // runService runs yamabiko as the service the system has started.

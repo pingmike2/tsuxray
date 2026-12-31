@@ -1,10 +1,10 @@
-# TsuXray（iOS）
+# TsuBasa（iOS，仓库 tsuxray）
 
-iOS 15.0+ 客户端：**tsubasa 集成 TUN 核心 + Xray 普通节点**。本仓库只保留 iOS 客户端（`ios/`）；安卓客户端与服务端安装脚本在上游 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 维护。
+iOS 15.0+ 客户端：**tsubasa（yamabiko 314.03）隧道核心**，0.4.7 起 App 显示名是 **TsuBasa**、不再带 Xray（普通 VLESS/VMess 节点已移除）。本仓库只保留 iOS 客户端（`ios/`）；安卓客户端与服务端安装脚本在上游 [bigcow666/tsuxray](https://github.com/bigcow666/tsuxray) 维护。
 
 tsubasa 是两台自己机器之间的 UDP 抗丢包隧道：FEC 前向纠错补丢包、多路径、包长躲避，UDP 不通时切 TCP 伪装 TLS。它不是 VLESS/SS 那种代理协议，是传输层隧道，服务端跑 tsubasa-tun 网关模式，客户端连上去整机流量走隧道。
 
-流量路径：tsubasa 节点走集成核心 TUN 直喂（不经 Xray/hev）；普通节点（VLESS/VMess/Trojan/SS/SOCKS）走 Xray + hev TUN。
+流量路径：tsubasa 节点走集成核心 TUN 直喂（不经 Xray/hev）；Mesh 走扩展控制面的 `/mesh` 系列（需隧道模式连接）。
 
 ## 📥 下载 iOS 安装包 (latest)
 
@@ -16,9 +16,10 @@ CI（`.github/workflows/ios.yml`）在 macOS runner 上编出无签名 IPA 并�
 
 ## 功能
 
-- 双模式：tsubasa 集成 TUN 直喂；普通节点 Xray + hev TUN
+- tsubasa 集成 TUN 直喂（唯一核心，无 Xray）
+- Mesh：建网 / 加入 / 退出 / 切换 mesh 出口
 - 规则：国内 IP + 私有网段直连、其余走隧道，国外黑名单强制隧道；手动分流规则优先于三档
-- 节点导入导出：tsubasa / VLESS / VMess / Trojan / Shadowsocks / SOCKS，粘贴、剪贴板、订阅批量导入
+- 节点导入导出：tsubasa 链接，粘贴、剪贴板、订阅批量导入
 - tsubasa 链接格式：`tsubasa://服务器:端口?password=密码&fec=1&obfs=1&transport=auto&cc=0#备注`
 - 每隧道节点独立 FEC / 混淆 obfs / 传输方式（auto / udp / tcp）/ Copa 拥塞控制开关（默认关）
 - 多路径 paths：客户端多个源端口连服务端同一端口，主页显示各轨道状态、RTT、丢包

@@ -1,8 +1,8 @@
 name: ios
 
-# TsuXray 的 iOS 版：两个 Go 核心（tsubasa 的 yamabiko、Xray 的 libXray）编进一个
-# gomobile framework，Swift 的 App 与打包隧道扩展围绕它编译，产出无签名 IPA 并发
-# 到 Releases（TrollStore / 越狱自签安装）。
+# TsuBasa（仓库仍叫 tsuxray）的 iOS 版：唯一核心是 tsubasa 的 yamabiko，编进 gomobile
+# framework，Swift 的 App 与隧道扩展围绕它编译，产出无签名 IPA 并发到 Releases
+# （TrollStore / 越狱自签安装）。Xray / libXray / hev-socks5-tunnel 已在 0.4.7 移除。
 #
 # 只在编译相关的东西变了或手动触发时构建：文档、README 改动不烧 runner 分钟。
 
@@ -23,8 +23,6 @@ concurrency:
 
 env:
   GOMOD_VERSION: v0.0.0-20261011034528-197770444867
-  HEV_VERSION: 5.20.0
-  XRAY_VERSION: v26.12.22
   XCODEGEN_VERSION: 2.49.1
   LDID_VERSION: v2.1.5-procursus8
   APP_NAME: TsuXray
@@ -41,7 +39,7 @@ jobs:
           go-version-file: ios/core/go.mod
           cache-dependency-path: ios/core/go.sum
 
-      - name: 核心自测（tsubasa 起停 / Xray 起停）
+      - name: 核心自测（tsubasa 起停）
         working-directory: ios/core
         run: |
           set -uo pipefail
@@ -65,7 +63,7 @@ jobs:
           # 而 core.go/go.mod/go.sum 没变时，键不变会命中旧 xcframework，改动根本进不了包。
           key: core-${{ runner.os }}-${{ hashFiles('ios/core/**') }}
 
-      - name: 统一核心 framework（yamabiko + Xray，一个 Go 运行时）
+      - name: 核心 framework（yamabiko，一个 Go 运行时）
         if: steps.corecache.outputs.cache-hit != 'true'
         working-directory: ios/core
         env:
@@ -82,7 +80,8 @@ jobs:
               go install "golang.org/x/mobile/cmd/gobind@${GOMOD_VERSION}"
               "$GOBIN/gomobile" init
               mkdir -p ../Frameworks
-              COREVER=$(awk '/AFK-in-RL\/tsubasa /{print $2}' go.mod | sed 's/^v1\.//')
+              # go.mod 写 v1.314.3，上游 tag 是 v314.03：截掉 v1. 后把次版本补成两位
+              COREVER=$(awk '/AFK-in-RL\/tsubasa /{print $2}' go.mod | sed 's/^v1\.//' | awk -F. '{printf "%s.%02d", $1, $2}')
               echo "核心版本 ${COREVER}（写进 App 关于页）"
               "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 \
                 -ldflags "-X github.com/AFK-in-RL/tsubasa/version.Version=${COREVER}" \
@@ -93,29 +92,6 @@ jobs:
           done
           [ "$ok" = "1" ] || exit 1
           du -sh ../Frameworks/TsuxrayCore.xcframework
-
-      - name: tun2socks 与 geodata 缓存
-        id: assetcache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ios/Frameworks/HevSocks5Tunnel.xcframework
-            ios/Tunnel/Assets/geoip.dat
-            ios/Tunnel/Assets/geosite.dat
-          key: assets-${{ runner.os }}-hev${{ env.HEV_VERSION }}-xray${{ env.XRAY_VERSION }}
-
-      - name: tun2socks 与 geodata
-        if: steps.assetcache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p ios/Frameworks ios/Tunnel/Assets
-          curl -fsSL -o /tmp/hev.zip \
-            "https://github.com/EbrahimTahernejad/Tun2SocksKit/releases/download/${HEV_VERSION}/HevSocks5Tunnel.xcframework.zip"
-          unzip -q -o /tmp/hev.zip -d ios/Frameworks
-          curl -fsSL -o /tmp/xray.zip \
-            "https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}/Xray-android-arm64-v8a.zip"
-          unzip -q -o /tmp/xray.zip geoip.dat geosite.dat -d ios/Tunnel/Assets
-          ls -la ios/Frameworks ios/Tunnel/Assets
 
       - name: 生成工程并无签名编译
         working-directory: ios
@@ -182,10 +158,11 @@ jobs:
           # 同一版本重跑覆盖同一个 tag；不同版本是另一个 Release
           gh release delete "$TAG" --yes --cleanup-tag || true
           gh release create "$TAG" TsuXray.ipa \
-            --title "TsuXray iOS ${TAG}" \
+            --title "TsuBasa iOS ${TAG}" \
             --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
 
-          - 两种节点：tsubasa 隧道（yamabiko 核心直喂适配器）与普通节点（Xray-core + hev-socks5-tunnel）
+          - 只有 tsubasa 隧道核心（yamabiko 直喂适配器）；Xray 普通节点已移除
+          - 新增 Mesh 页：建网 / 加入 / 退出 / 切换 mesh 出口（需隧道模式连接）
           - iOS 15.0+，arm64
           - 安装后首次连接需要在设置里允许 VPN 配置
           - 构建：$(date -u +%Y-%m-%dT%H:%M:%SZ) / ${GITHUB_SHA::7}"

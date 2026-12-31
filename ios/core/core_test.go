@@ -3,10 +3,7 @@ package tsuxray
 import (
 	"context"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -15,7 +12,6 @@ import (
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
 	"github.com/AFK-in-RL/tsubasa/sizing"
-	"golang.org/x/net/proxy"
 )
 
 // flow is the adapter a VPN service would hold: it keeps what it is given.
@@ -111,73 +107,4 @@ auto = false
 	}
 	_ = adapter.count()
 	_ = TsubasaLogs()
-}
-
-// Xray runs in this process with a SOCKS5 inbound on the loopback; the
-// extension's tun2socks carries the adapter's packets to it.
-func TestXrayStartStop(t *testing.T) {
-	backend, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer backend.Close()
-	go http.Serve(backend, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "hello through xray")
-	}))
-
-	port, err := FreePorts(1)
-	if err != nil {
-		t.Fatalf("FreePorts: %v", err)
-	}
-	xrayJSON := fmt.Sprintf(`{
-  "log": {"loglevel": "warning"},
-  "inbounds": [{
-    "tag": "socks",
-    "listen": "127.0.0.1",
-    "port": %s,
-    "protocol": "socks",
-    "settings": {"auth": "noauth", "udp": true}
-  }],
-  "outbounds": [{"tag": "direct", "protocol": "freedom"}]
-}`, port)
-	if problem := StartXray(xrayJSON); problem != "" {
-		t.Fatalf("StartXray: %s", problem)
-	}
-	defer StopXray()
-	if !XrayRunning() {
-		t.Fatal("Xray is not running after StartXray")
-	}
-	if version := XrayVersion(); version == "" {
-		t.Fatal("XrayVersion is empty")
-	} else {
-		t.Logf("xray %s", version)
-	}
-
-	dialer, err := proxy.SOCKS5("tcp", "127.0.0.1:"+port, nil, proxy.Direct)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport := &http.Transport{Dial: dialer.Dial}
-	client := &http.Client{Transport: transport, Timeout: 20 * time.Second}
-	for i := 0; i < 50; i++ {
-		response, err := client.Get("http://" + backend.Addr().String() + "/")
-		if err == nil {
-			body, _ := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if string(body) != "hello through xray" {
-				t.Fatalf("body = %q", body)
-			}
-			goto done
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	t.Fatal("the request through the SOCKS5 inbound never arrived")
-done:
-	_ = url.URL{}
-	if problem := StopXray(); problem != "" {
-		t.Fatalf("StopXray: %s", problem)
-	}
-	if XrayRunning() {
-		t.Fatal("Xray is still running after StopXray")
-	}
 }
