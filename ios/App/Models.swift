@@ -37,6 +37,17 @@ struct Node: Codable, Identifiable, Hashable {
 
     var isTsubasa: Bool { type == "tsubasa" }
 
+    /// 旧版本存下的 transport（auto / tcp）核心 313.71 起不认，会整份配置拒收，
+    /// 表现为点连接什么都不发生。载入/导入时按老 app 的映射归一。
+    mutating func migrateLegacyTransport() {
+        switch transport.lowercased() {
+        case "auto": transport = "faketcp-auto"
+        case "tcp": transport = "faketcp"
+        case "": transport = "faketcp-auto"
+        default: break
+        }
+    }
+
     /// 313.71 内置 29 个 Akamai HTTP/3 站点（服务端 relay/sites.go siteNames 同步）。
     static let builtinSNIs: [String] = [
         "www.balenciaga.com", "www.beneteau.com", "www.bottegaveneta.com", "www.choicehotels.com",
@@ -830,9 +841,12 @@ enum LinkCodec {
                 rest = String(rest[..<q])
             }
             let q = query(queryText)
-            // 严格只接受 313.71 链接字段；旧 x-transport/fec/cc/streams/hop/max-rate/obfs 等直接拒绝。
+            // 真正生效的链接字段只有 313.71 这几个。
             let allowedLinkKeys: Set<String> = ["password", "transport", "look", "sni", "hello", "via", "ip", "also"]
-            guard q.keys.allSatisfy({ allowedLinkKeys.contains($0) }) else {
+            // 服务端 -link 至今仍会带 fec/cc/streams/hop/max-rate/obfs（核心 ParseURI 把未知键
+            // 静默忽略，照用默认值）。这里也接受并忽略，否则服务端生成的链接整条导入失败。
+            let ignoredLinkKeys: Set<String> = ["fec", "cc", "streams", "hop", "max-rate", "obfs", "x-transport"]
+            guard q.keys.allSatisfy({ allowedLinkKeys.contains($0) || ignoredLinkKeys.contains($0) }) else {
                 throw LinkError.malformed(raw)
             }
             var password = q["password"] ?? ""
@@ -849,11 +863,18 @@ enum LinkCodec {
             // 313.71 链接只解析核心实际使用的字段；fec/cc/streams/hop/max-rate
             // 等应用侧参数不再从链接导入，统一走客户端设置/默认值。
             node.params["hello"] = "browser"
-            let transportRaw = (q["transport"] ?? "udp").lowercased()
-            guard ["udp", "faketcp", "faketcp-auto"].contains(transportRaw) else {
+            let transportRaw = (q["transport"] ?? q["x-transport"] ?? "udp").lowercased()
+            // 旧链接写的 auto / tcp 核心已不认（ParseURI 直接拒），按老 app 的映射归一。
+            let transportNorm: String
+            switch transportRaw {
+            case "auto": transportNorm = "faketcp-auto"
+            case "tcp": transportNorm = "faketcp"
+            default: transportNorm = transportRaw
+            }
+            guard ["udp", "faketcp", "faketcp-auto"].contains(transportNorm) else {
                 throw LinkError.malformed(raw)
             }
-            node.transport = transportRaw
+            node.transport = transportNorm
             let look = (q["look"] ?? "").lowercased()
             guard ["", "quic", "tls"].contains(look) else { throw LinkError.malformed(raw) }
             if look == "quic" && !["udp", "faketcp-auto"].contains(transportRaw) { throw LinkError.malformed(raw) }

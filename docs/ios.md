@@ -3,9 +3,22 @@
 安卓版 Tsuxray 的 iOS 重构：tsubasa 隧道客户端，iOS 15.0+，arm64。0.4.7 起显示名 TsuBasa，Xray 已移除。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.7` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
+下载：Releases 里的 `ios-v0.4.8` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
 
-当前版本 **0.4.7 / build 23**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
+当前版本 **0.4.8 / build 24**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
+
+## 0.4.8 修 0.4.7 升级后点连接/导入没反应
+
+0.4.7 把链接字段收紧成 313.71 那套（`transport/look/sni/hello/via/ip/also`），但服务端
+`-link` 至今还带 `fec/cc/streams/hop/max-rate/obfs`，核心把它们当未知键忽略、App 却整条拒收。
+
+- 链接解析改成「认识这几个键但忽略它们的值」（和核心 ParseURI 一致），服务端链接能重新导入。
+- **节点 transport 迁移**：0.4.6 及更早从链接导进来的节点存的是 `auto`（`tcp` 同理），
+  313.71 起核心不认这两档，`tsubasaInvalidReason` 直接在 connect 开头拦下 → 点连接什么都不发生。
+  载入/导入时一律归一：`auto → faketcp-auto`、`tcp → faketcp`。
+- `problem` 以前只有已连接才显示，connect 提前返回时它只写不显示 → 现在始终显示，
+  失败原因（节点校验不过 / 密钥派生失败 / 旧隧道停不下来）能直接看到。
+- 断开会清 `problem`，不再留上次失败的红字。
 
 ## 0.4.7 跟到 314.03 + Mesh + 去掉 Xray + 改名 TsuBasa
 

@@ -13,7 +13,9 @@ final class AppState: ObservableObject {
     init() {
         if let data = UserDefaults.standard.data(forKey: "nodes"),
            let decoded = try? JSONDecoder().decode([Node].self, from: data) {
-            nodes = decoded
+            // 老节点存的 transport=auto/tcp 核心已不认，载入时就归一，
+            // 不然点连接会静默失败（校验不过，UI 还没地方显示）。
+            nodes = decoded.map { var node = $0; node.migrateLegacyTransport(); return node }
         } else {
             nodes = []
         }
@@ -74,6 +76,7 @@ final class AppState: ObservableObject {
 
     func add(_ node: Node) {
         var copy = node
+        copy.migrateLegacyTransport()
         if copy.name.isEmpty { copy.name = "\(copy.server):\(copy.port)" }
         nodes.append(copy)
         if activeNodeID == nil { activeNodeID = copy.id }

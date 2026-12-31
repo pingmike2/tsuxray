@@ -142,7 +142,9 @@ struct HomeView: View {
                         Text("「全局直连」不连 VPN，流量直接走本地网络。")
                             .font(.caption).foregroundColor(.secondary)
                     }
-                    if tunnel.connected, let problem = tunnel.problem {
+                    // 没连上也要显示：connect() 提前返回（节点校验不过 / 密钥派生失败）
+                    // 时只设 problem，以前这里要 connected 才显示，看起来就是点连接毫无反应。
+                    if let problem = tunnel.problem {
                         Text(problem).font(.footnote).foregroundColor(.red)
                     }
                     if let notice = tunnel.switchNotice {

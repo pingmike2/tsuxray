@@ -533,6 +533,7 @@ final class TunnelManager: ObservableObject {
         connectStartedAt = nil
         pendingSwitch = nil
         switchNotice = nil
+        problem = nil
         // 残留指令/快照清掉：指令会被下个扩展进程重放切回旧节点，
         // 快照会被当成活状态（running=true、actual=旧节点）。
         CommandStore.clear()
