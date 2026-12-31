@@ -4,7 +4,7 @@ iOS 15.0+ 客户端：**tsubasa（yamabiko 314.03）隧道核心**，0.4.7 起 A
 
 tsubasa 是两台自己机器之间的 UDP 抗丢包隧道：FEC 前向纠错补丢包、多路径、包长躲避，UDP 不通时切 TCP 伪装 TLS。它不是 VLESS/SS 那种代理协议，是传输层隧道，服务端跑 tsubasa-tun 网关模式，客户端连上去整机流量走隧道。
 
-流量路径：tsubasa 节点走集成核心 TUN 直喂（不经 Xray/hev）；Mesh 走扩展控制面的 `/mesh` 系列（需隧道模式连接）。
+流量路径：tsubasa 节点走集成核心 TUN 直喂（不经 Xray/hev）。服务端用 bigcow666 的一键脚本 `s.sh` 搭建。
 
 ## 📥 下载 iOS 安装包 (latest)
 
@@ -17,7 +17,6 @@ CI（`.github/workflows/ios.yml`）在 macOS runner 上编出无签名 IPA 并�
 ## 功能
 
 - tsubasa 集成 TUN 直喂（唯一核心，无 Xray）
-- Mesh：建网 / 加入 / 退出 / 切换 mesh 出口
 - 规则：国内 IP + 私有网段直连、其余走隧道，国外黑名单强制隧道；手动分流规则优先于三档
 - 节点导入导出：tsubasa 链接，粘贴、剪贴板、订阅批量导入
 - tsubasa 链接格式：`tsubasa://服务器:端口?password=密码&fec=1&obfs=1&transport=auto&cc=0#备注`

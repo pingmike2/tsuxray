@@ -14,8 +14,6 @@ struct ContentView: View {
                 .tabItem { Label("节点", systemImage: "list.bullet.rectangle") }
             GroupsView()
                 .tabItem { Label("分组", systemImage: "square.stack.3d.up") }
-            MeshView()
-                .tabItem { Label("组网", systemImage: "network") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
         }
@@ -142,10 +140,12 @@ struct HomeView: View {
                         Text("「全局直连」不连 VPN，流量直接走本地网络。")
                             .font(.caption).foregroundColor(.secondary)
                     }
-                    // 没连上也要显示：connect() 提前返回（节点校验不过 / 密钥派生失败）
-                    // 时只设 problem，以前这里要 connected 才显示，看起来就是点连接毫无反应。
-                    if let problem = tunnel.problem {
-                        Text(problem).font(.footnote).foregroundColor(.red)
+                    // 没连上也要显示（connect() 提前返回时只设 problem，只按 connected
+                    // 判断会变成点连接毫无反应）；但连接中不刷、长日志只留尾巴。
+                    if let problem = tunnel.problem, !tunnel.connecting {
+                        Text(problem)
+                            .font(.footnote).foregroundColor(.red)
+                            .lineLimit(8)
                     }
                     if let notice = tunnel.switchNotice {
                         Text(notice).font(.footnote).foregroundColor(.secondary)

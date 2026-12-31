@@ -3,11 +3,18 @@
 安卓版 Tsuxray 的 iOS 重构：tsubasa 隧道客户端，iOS 15.0+，arm64。0.4.7 起显示名 TsuBasa，Xray 已移除。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.7` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
+下载：Releases 里的 `ios-v0.4.7` → `TsuBasa.ipa`（包内 App 显示名 TsuBasa，bundle id 仍是 cc.bgb.tsuxray）。
 
 当前版本 **0.4.7 / build 23**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
 
-## 0.4.7 修订：修点连接/导入没反应（版本号不升，仍发 ios-v0.4.7）
+## 0.4.7 修订（版本号不升，仍发 ios-v0.4.7）
+
+- 图标换回 0.4.6 那版三层菱形（不用 PR 的 marmot）。
+- 去掉「组网」页（s.sh 服务端没有 mesh）。
+- CI 产物改名：`TsuBasa.ipa`、artifact `TsuBasa-ipa`、Release 标题 `TsuBasa iOS ios-vX`。
+- 主页失败提示：连接中不刷、长轨迹/核心日志只留最后 600 字（原来会把几千字 trace 整坨红字糊在主页）；
+  连成功后自动清掉旧提示；连接失败/扩展掉线时的原因仍然照样显示。
+
 
 0.4.7 把链接字段收紧成 313.71 那套（`transport/look/sni/hello/via/ip/also`），但服务端
 `-link` 至今还带 `fec/cc/streams/hop/max-rate/obfs`，核心把它们当未知键忽略、App 却整条拒收。
@@ -20,7 +27,7 @@ CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未�
   失败原因（节点校验不过 / 密钥派生失败 / 旧隧道停不下来）能直接看到。
 - 断开会清 `problem`，不再留上次失败的红字。
 
-## 0.4.7 跟到 314.03 + Mesh + 去掉 Xray + 改名 TsuBasa
+## 0.4.7 跟到 314.03 + 去掉 Xray + 改名 TsuBasa
 
 - 核心升 **tsubasa / yamabiko 314.03**，本地补丁照旧（`route.default-lane` 兜底泳道、
   `hello=browser`、wake stats 之外的 313/314 兼容层）。
@@ -28,8 +35,8 @@ CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未�
   CI 也不再下载 tun2socks 与 geoip/geosite 数据。普通 VLESS/VMess 节点不再能建。
 - **显示名改 TsuBasa**，换新图标（marmot）。工程名、bundle id（`cc.bgb.tsuxray`）保持不动，
   升级不会变成另一个 App。
-- **新增 Mesh 页**：`/mesh`、`/mesh/join`、`/mesh/new`、`/mesh/leave`、切换 mesh 出口，
-  走隧道扩展的控制面。只能在 TUN/隧道模式下用。
+- ~~新增 Mesh 页~~：已删（`MeshView.swift` 整个移除，tab 也去掉）。原因：Mesh 要服务端带
+  `-mesh` 起，bigcow666 的 `s.sh` 不组网、没有邀请码可拿，页面在现网环境里没有入口。
 - 适配 314 的 `mobile.TunnelControl` 返回类型与 `appengine` 移除（`approute` 接口变了）。
 - 版本号口径：go.mod 的 `v1.314.3` ↔ 上游 tag `v314.03`，workflow 会把次版本补成两位写进关于页。
 

@@ -248,6 +248,13 @@ final class TunnelManager: ObservableObject {
         pendingSwitch = nil
     }
 
+    /// 扩展轨迹/核心日志动辄几千字，主页只留尾巴，别糊一屏红字。
+    private static func tail(_ text: String, limit: Int = 600) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        return "…" + String(trimmed.suffix(limit))
+    }
+
     private func follow(_ manager: NETunnelProviderManager) {
         status = manager.connection.status
         if let observer { NotificationCenter.default.removeObserver(observer) }
@@ -268,7 +275,8 @@ final class TunnelManager: ObservableObject {
         restartPoll()
         switch status {
         case .connected:
-            break
+            // 连通了就把上一次失败的提示清掉（不然那条红字会一直挂在主页上）
+            problem = nil
         case .disconnected, .invalid:
             // 连接刚试过就掉回 disconnected：把扩展留下的原因显示出来（此前这里什么都不显示）
             if let started = connectStartedAt {
@@ -278,9 +286,9 @@ final class TunnelManager: ObservableObject {
                     // 吃掉，数据面计数（go: data read=.. wrote=..）永远看不到。
                     if let log = Self.takeCoreLog() {
                         let trace = Self.takeTrace() ?? ""
-                        problem = "轨迹：\(trace)\n核心日志：\(log)"
+                        problem = "轨迹：\(Self.tail(trace))\n核心日志：\(Self.tail(log))"
                     } else if let trace = Self.takeTrace() {
-                        problem = "扩展走到：\(trace)"
+                        problem = "扩展走到：\(Self.tail(trace))"
                     } else if let crash = Self.takeCrashReport() {
                         problem = "扩展崩溃了：\(crash)"
                     } else if let err = Self.takeStderr() {

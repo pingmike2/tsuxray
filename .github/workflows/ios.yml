@@ -134,17 +134,17 @@ jobs:
           WB=$(grep -m1 'CURRENT_PROJECT_VERSION' ios/project.yml | sed 's/.*"\(.*\)"/\1/')
           echo "IPA 版本 $VER ($BVER)，project.yml 写的是 $WANT ($WB)"
           [ "$VER" = "$WANT" ] && [ "$BVER" = "$WB" ] || { echo "版本号不一致，停"; exit 1; }
-          rm -rf Payload "${APP_NAME}.ipa"
+          rm -rf Payload TsuBasa.ipa
           mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry "${APP_NAME}.ipa" Payload
-          ls -lh "${APP_NAME}.ipa"
-          echo "ipa=${APP_NAME}.ipa" >> "$GITHUB_OUTPUT"
+          zip -qry TsuBasa.ipa Payload
+          ls -lh TsuBasa.ipa
+          echo "ipa=TsuBasa.ipa" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TsuXray-ipa
-          path: TsuXray.ipa
+          name: TsuBasa-ipa
+          path: TsuBasa.ipa
 
       - name: 发到 Releases
         env:
@@ -157,9 +157,9 @@ jobs:
           TAG="ios-v${VERSION}"
           # 同一版本重跑覆盖同一个 tag；不同版本是另一个 Release
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" TsuXray.ipa \
+          gh release create "$TAG" TsuBasa.ipa \
             --title "TsuBasa iOS ${TAG}" \
-            --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
+            --notes "TsuBasa iOS 无签名包（TrollStore / 越狱自签安装；仓库 tsuxray，bundle id cc.bgb.tsuxray）。
 
           - 只有 tsubasa 隧道核心（yamabiko 直喂适配器）；Xray 普通节点已移除
           - 新增 Mesh 页：建网 / 加入 / 退出 / 切换 mesh 出口（需隧道模式连接）
