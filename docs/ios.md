@@ -3,11 +3,11 @@
 安卓版 Tsuxray 的 iOS 重构：tsubasa 隧道客户端，iOS 15.0+，arm64。0.4.7 起显示名 TsuBasa，Xray 已移除。
 CI 编出来的是**无签名 IPA**，给 TrollStore / 越狱自签安装（未签名包手机不认）。
 
-下载：Releases 里的 `ios-v0.4.8` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
+下载：Releases 里的 `ios-v0.4.7` → `TsuXray.ipa`（包内 App 显示名 TsuBasa）。
 
-当前版本 **0.4.8 / build 24**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
+当前版本 **0.4.7 / build 23**，隧道核心跟上上游 **tsubasa / yamabiko 314.03**（`v1.314.3`），**不再打包 Xray**。
 
-## 0.4.8 修 0.4.7 升级后点连接/导入没反应
+## 0.4.7 修订：修点连接/导入没反应（版本号不升，仍发 ios-v0.4.7）
 
 0.4.7 把链接字段收紧成 313.71 那套（`transport/look/sni/hello/via/ip/also`），但服务端
 `-link` 至今还带 `fec/cc/streams/hop/max-rate/obfs`，核心把它们当未知键忽略、App 却整条拒收。
