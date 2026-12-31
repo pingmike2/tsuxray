@@ -1,0 +1,41 @@
+#!/bin/sh
+# Yamabiko privileged helper. Installed root-owned at
+# /Library/PrivilegedHelperTools/yamabiko-helper and allowed passwordless
+# via /etc/sudoers.d/yamabiko for the installing user only.
+# Fixed actions only; all paths derive from the sudo user's home.
+set -u
+export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ACTION="${1:-}"
+USER_NAME="${SUDO_USER:-}"
+if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ]; then
+  echo "helper must be run via sudo from a normal user" >&2
+  exit 2
+fi
+HOME_DIR=$(/usr/bin/dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}')
+if [ -z "$HOME_DIR" ]; then HOME_DIR="/Users/$USER_NAME"; fi
+SUPPORT="$HOME_DIR/Library/Application Support/Yamabiko"
+BIN="$SUPPORT/bin/yamabiko"
+PANEL="$SUPPORT/bin/yamabiko-panel"
+RUNNER="$SUPPORT/bin/run-core.sh"
+CFG="$SUPPORT/yamabiko.toml"
+LOG="$HOME_DIR/Library/Logs/Yamabiko/yamabiko.log"
+PID="$SUPPORT/yamabiko.pid"
+
+case "$ACTION" in
+  start)
+    /bin/mkdir -p "$(dirname "$LOG")" "$SUPPORT/bin" || exit 1
+    {
+      echo "helper start $(date) user=$USER_NAME"
+      ls -l "$BIN" "$PANEL" "$RUNNER" "$CFG" 2>&1
+    } >> "$LOG" 2>&1
+    exec /bin/sh "$RUNNER" "$BIN" "$CFG" "$LOG" "$PID"
+    ;;
+  stop)
+    /usr/bin/pkill -x yamabiko || true
+    exit 0
+    ;;
+  *)
+    echo "usage: yamabiko-helper start|stop" >&2
+    exit 2
+    ;;
+esac

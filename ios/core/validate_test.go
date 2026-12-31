@@ -4,10 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/relay"
@@ -90,87 +87,6 @@ rules = ["domain,full.example,direct", "suffix,blocked.example,block", "keyword,
 	}
 	t.Logf("settings: %d bytes", len(settings))
 	StopTsubasa()
-}
-
-// The application writes Xray's configuration as JSON (see
-// ios/App/ConfigBuilder.swift, xrayConfig). This is that JSON for a node,
-// split rules and the default DNS servers, to catch a field this core version
-// does not know or a rule it refuses.
-func TestSwiftXrayConfigIsAccepted(t *testing.T) {
-	goDir := os.Getenv("XRAY_GEO_DIR")
-	if goDir == "" {
-		t.Skip("XRAY_GEO_DIR is not set")
-	}
-	SetAssetDir(goDir)
-
-	backend, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer backend.Close()
-	backendPort := backend.Addr().(*net.TCPAddr).Port
-
-	port, err := FreePorts(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outbound := func(node string) string { return node }
-	_ = outbound
-	xrayJSON := fmt.Sprintf(`{
-  "dns": {
-    "disableFallbackIfMatch": true,
-    "enableParallelQuery": true,
-    "queryStrategy": "UseIPv4",
-    "serveExpiredTTL": 3600,
-    "serveStale": true,
-    "servers": [
-      {"address":"https://223.5.5.5/dns-query","domains":["geosite:cn"],"expectIPs":["geoip:cn"],"skipFallback":true,"tag":"dns-direct","timeoutMs":1500},
-      {"address":"https://1.1.1.1/dns-query","domains":["geosite:geolocation-!cn"],"expectIPs":["geoip:!cn"],"skipFallback":true,"tag":"dns-proxy","timeoutMs":1500},
-      {"address":"https://1.1.1.1/dns-query","skipFallback":false,"tag":"dns-proxy","timeoutMs":1500}
-    ]
-  },
-  "inbounds": [
-    {"listen":"127.0.0.1","port":%s,"protocol":"socks","settings":{"auth":"noauth","udp":true},
-     "sniffing":{"destOverride":["http","tls","quic"],"enabled":true,"routeOnly":true},"tag":"socks-in"}
-  ],
-  "log": {"loglevel": "warning"},
-  "outbounds": [
-    {"protocol":"socks","settings":{"servers":[{"address":"127.0.0.1","port":%d}]},"tag":"proxy"},
-    {"protocol":"freedom","streamSettings":{"sockopt":{"domainStrategy":"UseIPv4"}},"tag":"direct"},
-    {"protocol":"dns","tag":"dns-out"},
-    {"protocol":"freedom","settings":{"finalRules":[{"action":"block","delay":0}]},"tag":"block"}
-  ],
-  "routing": {
-    "domainStrategy": "IPIfNonMatch",
-    "rules": [
-      {"outboundTag":"dns-out","port":"53","type":"field"},
-      {"ip":["::/0"],"outboundTag":"block","type":"field"},
-      {"domain":["full:full.example"],"outboundTag":"direct","type":"field"},
-      {"domain":["domain:blocked.example"],"outboundTag":"block","type":"field"},
-      {"domain":["keyword:tracker"],"outboundTag":"block","type":"field"},
-      {"domain":["geosite:category-ads-all"],"outboundTag":"block","type":"field"},
-      {"ip":["geoip:cn"],"outboundTag":"direct","type":"field"},
-      {"ip":["198.51.100.0/24"],"outboundTag":"direct","type":"field"},
-      {"domain":["geosite:cn"],"outboundTag":"direct","type":"field"}
-    ]
-  }
-}`, port, backendPort)
-
-	if problem := StartXray(xrayJSON); problem != "" {
-		t.Fatalf("StartXray: %s", problem)
-	}
-	defer StopXray()
-	if !XrayRunning() {
-		t.Fatal("Xray is not running")
-	}
-	if version := XrayVersion(); !strings.Contains(version, "26.11") {
-		t.Logf("xray version: %q", version)
-	}
-	time.Sleep(200 * time.Millisecond)
-	StopXray()
-	if XrayRunning() {
-		t.Fatal("Xray is still running after StopXray")
-	}
 }
 
 // 0.2.4 的分组：多条规则指向 [lanes] 里的 lane，每个节点自带密码。

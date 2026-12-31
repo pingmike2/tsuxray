@@ -1,0 +1,10 @@
+# TsuXray 在线分流 - OpenAI (OpenAI)
+# 格式: classical (DOMAIN-SUFFIX/DOMAIN/IP-CIDR,no-resolve)
+DOMAIN-SUFFIX,openai.com
+DOMAIN-SUFFIX,chatgpt.com
+DOMAIN-SUFFIX,oaistatic.com
+DOMAIN-SUFFIX,oaiusercontent.com
+DOMAIN-SUFFIX,ai.com
+DOMAIN,chat.openai.com.cdn.cloudflare.net
+DOMAIN,openai-api.arkoselabs.com
+DOMAIN,client-api.arkoselabs.com

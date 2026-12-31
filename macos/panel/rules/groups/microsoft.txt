@@ -1,0 +1,30 @@
+# TsuXray 在线分流 - 微软服务 (微软服务)
+# 格式: classical (DOMAIN-SUFFIX/DOMAIN/IP-CIDR,no-resolve)
+DOMAIN-SUFFIX,microsoft.com
+DOMAIN-SUFFIX,windows.net
+DOMAIN-SUFFIX,azure.com
+DOMAIN-SUFFIX,azureedge.net
+DOMAIN-SUFFIX,office.com
+DOMAIN-SUFFIX,office365.com
+DOMAIN-SUFFIX,outlook.com
+DOMAIN-SUFFIX,live.com
+DOMAIN-SUFFIX,hotmail.com
+DOMAIN-SUFFIX,bing.com
+DOMAIN-SUFFIX,msn.com
+DOMAIN-SUFFIX,skype.com
+DOMAIN-SUFFIX,linkedin.com
+DOMAIN-SUFFIX,visualstudio.com
+DOMAIN-SUFFIX,vscode.dev
+DOMAIN-SUFFIX,msedge.net
+DOMAIN-SUFFIX,onedrive.com
+DOMAIN-SUFFIX,sharepoint.com
+# IP 段 (no-resolve, 裸 IP 连接也走本组)
+IP-CIDR,13.64.0.0/11,no-resolve
+IP-CIDR,20.0.0.0/10,no-resolve
+IP-CIDR,40.64.0.0/10,no-resolve
+IP-CIDR,52.96.0.0/12,no-resolve
+IP-CIDR,104.40.0.0/13,no-resolve
+IP-CIDR,137.116.0.0/15,no-resolve
+IP-CIDR,157.54.0.0/15,no-resolve
+IP-CIDR,168.61.0.0/16,no-resolve
+IP-CIDR,191.232.0.0/13,no-resolve

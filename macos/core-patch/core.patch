@@ -1,0 +1,1294 @@
+diff -ruN a/internal/yamabiko/configvalidate.go b/internal/yamabiko/configvalidate.go
+--- a/internal/yamabiko/configvalidate.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/configvalidate.go	2026-12-31 10:09:54
+@@ -280,9 +280,7 @@
+ 		if active := configActive(d); active != "" && !seen[active] {
+ 			return fmt.Errorf("active node %q does not exist", active)
+ 		}
+-		if proxyListen(d) != "" {
+-			return fmt.Errorf("socks-listen needs exits/server; nodes are not supported in socks mode yet")
+-		}
++		// TsuXray local patch: nodes are supported in socks-listen (proxy) mode.
+ 		return nil
+ 	}
+ 	if d.Has("exits") {
+diff -ruN a/internal/yamabiko/control.go b/internal/yamabiko/control.go
+--- a/internal/yamabiko/control.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/control.go	2026-12-31 10:09:54
+@@ -116,7 +116,7 @@
+ func pathsJSON(paths []link.PathStat) []map[string]any {
+ 	out := make([]map[string]any, len(paths))
+ 	for i, p := range paths {
+-		e := map[string]any{"id": p.ID, "active": p.CarriesOut(), "dead": p.Dead, "rtt_ms": p.MinRTT.Milliseconds(), "sent": p.Sent, "received": p.Recv}
++		e := map[string]any{"id": p.ID, "active": p.CarriesOut(), "selected": p.Active, "dead": p.Dead, "rtt_ms": p.MinRTT.Milliseconds(), "sent": p.Sent, "received": p.Recv}
+ 		if p.Known {
+ 			e["loss"] = p.Loss
+ 		}
+@@ -816,8 +816,10 @@
+ 					n := job.n
+ 					// Under TCP headers too it is asked over UDP, which a server commonly takes
+ 					// beside: a check is not to load a driver. One that does not answer so may
+-					// be there all the same.
+-					if n.Transport != yamabikoTransportUDP && n.Look != "" {
++					// be there all the same. TsuXray local patch: faketcp-auto is UDP first,
++					// so look=quic nodes (our default links) can be probed over UDP too.
++					if n.Transport != yamabikoTransportUDP && n.Look != "" &&
++						!(n.Transport == yamabikoTransportFakeTCPAuto && n.Look == "quic") {
+ 						continue
+ 					}
+ 					password := n.Password
+diff -ruN a/internal/yamabiko/fields.go b/internal/yamabiko/fields.go
+--- a/internal/yamabiko/fields.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/fields.go	2026-12-31 10:09:54
+@@ -103,7 +103,9 @@
+ 	// RouteGeosite is route.geosite, where the file is had from that geosite rules are of; "": where they
+ 	// are kept (names.Categories).
+ 	RouteGeosite string `json:"route_geosite,omitempty"`
+-	Control      string `json:"control"`
++	// RouteDefaultLane is route.default-lane (TsuXray local patch): MATCH fallback lane.
++	RouteDefaultLane string `json:"route_default_lane,omitempty"`
++	Control          string `json:"control"`
+ 	Metrics      string `json:"metrics"`
+ 	Reorder      bool   `json:"reorder"`
+ 	ReorderHold  string `json:"reorder_hold"`  // as 40ms: how long a missing datagram is waited for
+@@ -216,9 +218,10 @@
+ 		RouteRules:     ruleLines(d),
+ 		RouteIPv6:      d.Str("route.ipv6", routeIPv6Block),
+ 		RouteSplit:     d.Str("route.split", ""),
+-		RouteRefresh:   d.Str("route.refresh", ""),
+-		RouteGeosite:   d.Str("route.geosite", ""),
+-		DNS:            dnsField(d),
++		RouteRefresh:     d.Str("route.refresh", ""),
++		RouteGeosite:     d.Str("route.geosite", ""),
++		RouteDefaultLane: d.Str("route.default-lane", ""),
++		DNS:              dnsField(d),
+ 		Control:        d.Str("control", ""),
+ 		Metrics:        d.Str("metrics", ""),
+ 		Reorder:        d.Bool("reorder", true),
+@@ -496,6 +499,9 @@
+ 	}
+ 	if v := strings.TrimSpace(f.RouteSplit); v != "" {
+ 		fmt.Fprintf(&b, "split = %s\n", q(v))
++	}
++	if v := strings.TrimSpace(f.RouteDefaultLane); v != "" {
++		fmt.Fprintf(&b, "default-lane = %s\n", q(v))
+ 	}
+ 	if v := strings.TrimSpace(f.AppsSmartDNS); v != "" {
+ 		fmt.Fprintf(&b, "\n[apps]\nsmart-dns = %s\n", q(v))
+diff -ruN a/internal/yamabiko/lanes.go b/internal/yamabiko/lanes.go
+--- a/internal/yamabiko/lanes.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/lanes.go	2026-12-31 10:09:54
+@@ -68,6 +68,56 @@
+ // laneNames lists the lanes, in order.
+ func laneNames(lanes map[string]laneExits) []string { return slices.Sorted(maps.Keys(lanes)) }
+ 
++// laneRuleWay says whether a lane's target is one of the rule verdicts the
++// local proxy and the panel use (direct/block/proxy) rather than a node name.
++// TsuXray local patch: upstream TUN lanes only accept nodes, so the panel's
++// "direct"/"block"/"proxy" lane choices were closed and refused in TUN mode.
++func laneRuleWay(target string) (string, bool) {
++	switch strings.ToLower(strings.TrimSpace(target)) {
++	case "direct":
++		return "direct", true
++	case "block", "reject":
++		return "block", true
++	case "proxy", "":
++		return "proxy", true
++	}
++	return "", false
++}
++
++// isControlLane says whether a lane is set to a verdict instead of a node.
++func isControlLane(target string) bool { _, ok := laneRuleWay(target); return ok }
++
++// rewriteLaneRules rewrites rules whose target is a lane set to direct/block/
++// proxy into the same rule with that verdict, so names and the names desk
++// handle them exactly like a rule written with direct/block/proxy. Rules that
++// name a node lane are left alone.
++func rewriteLaneRules(raw []string, lanes map[string]string) []string {
++	if len(lanes) == 0 || len(raw) == 0 {
++		return raw
++	}
++	out := make([]string, 0, len(raw))
++	for _, line := range raw {
++		i := strings.LastIndex(line, ",")
++		if i < 0 {
++			out = append(out, line)
++			continue
++		}
++		last := strings.TrimSpace(line[i+1:])
++		target, ok := lanes[strings.ToLower(last)]
++		if !ok {
++			out = append(out, line)
++			continue
++		}
++		way, control := laneRuleWay(target)
++		if !control {
++			out = append(out, line)
++			continue
++		}
++		out = append(out, line[:i+1]+way)
++	}
++	return out
++}
++
+ // validateLanes checks [lanes] as far as a config alone can say: the names,
+ // and that the mode is one lanes work in. A lane set to a node the config
+ // does not have is not refused here: a subscription may drop a node, and the
+@@ -77,9 +127,7 @@
+ 	if err != nil || len(lanes) == 0 {
+ 		return err
+ 	}
+-	if proxyListen(d) != "" {
+-		return fmt.Errorf("[lanes] needs the network adapter (tun-addr), not socks-listen")
+-	}
++	// TsuXray local patch: [lanes] works in socks-listen (proxy) mode too.
+ 	if len(d.Strs("nodes")) == 0 {
+ 		return fmt.Errorf("[lanes] sets each lane to a node: list the exits in nodes, as tsubasa:// links")
+ 	}
+@@ -112,11 +160,13 @@
+ 	own   map[string]bool // the lanes that are an exit's, which a rule names itself
+ 	// weighs is whether a line of Lua goes by how far the exits are, which apps is told then.
+ 	weighs bool
++	// fallback is route.default-lane (TsuXray local patch): lane of everything no rule names.
++	fallback string
+ }
+ 
+ func (r *laneRouting) ofPacket(pkt []byte) string {
+ 	if f, _, ok := approute.FlowOf(pkt); ok && !(f.UDP && f.Dst.Port() == 53) {
+-		return laneOfWay(r.way(f, f.Dst.Addr()))
++		return r.laneOfWay(r.way(f, f.Dst.Addr()))
+ 	}
+ 	if r.desk != nil {
+ 		if lane := r.desk.Lane(pkt); lane != "" {
+@@ -129,7 +179,25 @@
+ 	return ""
+ }
+ 
+-func (r *laneRouting) ofAddr(addr netip.Addr) string { return laneOfWay(r.way(flowKey{}, addr)) }
++func (r *laneRouting) ofAddr(addr netip.Addr) string { return r.laneOfWay(r.way(flowKey{}, addr)) }
++
++// laneOfWay is laneOfWay with route.default-lane as the fallback for traffic
++// that no rule names (and explicit proxy), TsuXray local patch.
++func (r *laneRouting) laneOfWay(w approute.Way) string {
++	switch w.To {
++	case approute.Direct:
++		return defaultLane
++	case approute.Block, approute.Ask, approute.Wait:
++		return w.To
++	case approute.Proxy, "":
++		if r != nil && r.fallback != "" {
++			return r.fallback
++		}
++		return defaultLane
++	default:
++		return w.To
++	}
++}
+ 
+ // way is where the rules have a connection go whose far end is at to: with a name's stand-in, not where it
+ // was sent. The zero one is this program's own.
+diff -ruN a/internal/yamabiko/lanes_control_test.go b/internal/yamabiko/lanes_control_test.go
+--- a/internal/yamabiko/lanes_control_test.go	1970-01-01 08:00:00
++++ b/internal/yamabiko/lanes_control_test.go	2026-12-31 10:09:54
+@@ -0,0 +1,56 @@
++package yamabiko
++
++import (
++	"testing"
++
++	"github.com/AFK-in-RL/tsubasa/conf"
++	"github.com/AFK-in-RL/yamabiko/internal/names"
++)
++
++// TsuXray local patch: lanes set to direct/block/proxy work in TUN mode as
++// rules, the same as the local-proxy patch and the panel's lane choices.
++func TestLaneControlTargetsInNameRules(t *testing.T) {
++	d, err := conf.Parse([]byte(`
++nodes = ["tsubasa://pw@203.0.113.1:443#home", "tsubasa://pw@203.0.113.2:443#away"]
++active = "home"
++tun-addr = "10.9.0.2/24"
++[lanes]
++apple = "direct"
++ads = "block"
++rest = "proxy"
++video = "away"
++[route]
++rules = ["suffix,apple.com,apple", "suffix,ads.example,ads", "suffix,rest.example,rest", "suffix,video.example,video"]
++`))
++	if err != nil {
++		t.Fatal(err)
++	}
++	rs, err := readRules(d, "", true)
++	if err != nil {
++		t.Fatal(err)
++	}
++	r := rs.where
++	cases := []struct {
++		name    string
++		verdict names.Verdict
++		lane    string
++	}{
++		{"www.apple.com", names.Direct, ""},
++		{"ads.example", names.Block, ""},
++		{"rest.example", names.Proxy, ""},
++		{"video.example", names.Proxy, "video"},
++	}
++	for _, c := range cases {
++		v, rule := r.Match(c.name)
++		lane := ""
++		if rule != nil {
++			lane = rule.Lane
++		}
++		if v != c.verdict || lane != c.lane {
++			t.Errorf("%s: got verdict=%v lane=%q, want verdict=%v lane=%q", c.name, v, lane, c.verdict, c.lane)
++		}
++	}
++	if !isControlLane("direct") || !isControlLane("reject") || !isControlLane("proxy") || isControlLane("away") {
++		t.Error("isControlLane mismatch")
++	}
++}
+diff -ruN a/internal/yamabiko/liveclient.go b/internal/yamabiko/liveclient.go
+--- a/internal/yamabiko/liveclient.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/liveclient.go	2026-12-31 10:09:54
+@@ -425,6 +425,9 @@
+ 	lanes := map[string]string{} // with those that hold the spares
+ 	l.among = map[string][]string{}
+ 	for lane, exits := range set {
++		if len(exits) == 1 && isControlLane(exits[0]) {
++			continue // TsuXray local patch: direct/block/proxy are rules, not clients
++		}
+ 		if lanes[lane] = exits[0]; len(exits) == 1 {
+ 			continue
+ 		}
+@@ -926,12 +929,22 @@
+ 	return w
+ }
+ 
+-func (l *liveClient) laneOf(k flowKey, to netip.Addr) string { return laneOfWay(l.saidOf(k, to)) }
++func (l *liveClient) laneOf(k flowKey, to netip.Addr) string {
++	w := l.saidOf(k, to)
++	if routing := l.routing.Load(); routing != nil {
++		return routing.laneOfWay(w)
++	}
++	return laneOfWay(w)
++}
+ 
+ // wayTo is where k goes now.
+ func (l *liveClient) wayTo(k flowKey) flows.Way {
+ 	w := l.saidOf(k, k.Dst.Addr())
+-	return l.shown(w, l.exitOf(laneOfWay(w)))
++	lane := laneOfWay(w)
++	if routing := l.routing.Load(); routing != nil {
++		lane = routing.laneOfWay(w)
++	}
++	return l.shown(w, l.exitOf(lane))
+ }
+ 
+ // exitOf is the exit that has a lane's new connections, or that it waits for.
+@@ -948,8 +961,11 @@
+ // shown is w, by exit, as somebody is to see it: the lane that is an exit's own is not one that anybody named.
+ func (l *liveClient) shown(w approute.Way, exit string) flows.Way {
+ 	lane := laneOfWay(w)
+-	if routing := l.routing.Load(); routing != nil && routing.own[lane] {
+-		lane = defaultLane
++	if routing := l.routing.Load(); routing != nil {
++		lane = routing.laneOfWay(w)
++		if routing.own[lane] {
++			lane = defaultLane
++		}
+ 	}
+ 	return flows.Way{Exit: exit, Lane: lane, By: w.By, Line: w.Line}
+ }
+diff -ruN a/internal/yamabiko/main.go b/internal/yamabiko/main.go
+--- a/internal/yamabiko/main.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/main.go	2026-12-31 10:10:02
+@@ -29,12 +29,14 @@
+ 	"net"
+ 	"net/netip"
+ 	"os"
++	"os/exec"
+ 	"os/signal"
+ 	"path/filepath"
+ 	"runtime"
+ 	"slices"
+ 	"strings"
+ 	"syscall"
++	"time"
+ 
+ 	"github.com/AFK-in-RL/tsubasa/anew"
+ 	"github.com/AFK-in-RL/tsubasa/conf"
+@@ -49,6 +51,31 @@
+ 	"github.com/AFK-in-RL/yamabiko/internal/names"
+ )
+ 
++// flushDNSCache clears macOS's resolver cache when the tunnel takes the
++// system's resolvers over (or gives them back). TsuXray local patch: without
++// this, a name cached before TUN started (for example from local-proxy mode)
++// is never asked through the tunnel, so domain rules and lanes cannot see it
++// and the connection falls back to the default exit.
++func flushDNSCache() {
++	if runtime.GOOS != "darwin" {
++		return
++	}
++	if out, err := exec.Command("/usr/bin/dscacheutil", "-flushcache").CombinedOutput(); err != nil {
++		log.Printf("yamabiko: dscacheutil -flushcache: %v: %s", err, strings.TrimSpace(string(out)))
++	}
++	if out, err := exec.Command("/usr/bin/killall", "-HUP", "mDNSResponder").CombinedOutput(); err != nil {
++		log.Printf("yamabiko: killall -HUP mDNSResponder: %v: %s", err, strings.TrimSpace(string(out)))
++	}
++	// A plain terminate makes launchd start mDNSResponder anew, which also
++	// drops the per-name host cache on macOS releases where HUP only reloads
++	// the configuration.
++	if out, err := exec.Command("/usr/bin/killall", "mDNSResponder").CombinedOutput(); err != nil {
++		log.Printf("yamabiko: killall mDNSResponder: %v: %s", err, strings.TrimSpace(string(out)))
++	}
++	_ = exec.Command("/usr/bin/killall", "mDNSResponderHelper").Run()
++	time.Sleep(500 * time.Millisecond)
++}
++
+ // knownKeys is every config key yamabiko reads. Unknown keys are rejected so a
+ // typo cannot silently disable a security or routing setting.
+ var knownKeys = map[string]bool{
+@@ -62,7 +89,7 @@
+ 	"cc.compete":   true, // read and not used: the panel wrote it into every file, until the rate control that had it was replaced
+ 	"obfs.enabled": true, "obfs.prefix": true,
+ 	"look": true, "look-name": true, "server-ports": true,
+-	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.geosite": true, "route.ipv6": true, "route.split": true,
++	"route.china-direct": true, "route.domestic": true, "route.direct": true, "route.rules": true, "route.refresh": true, "route.geosite": true, "route.ipv6": true, "route.split": true, "route.default-lane": true, // TsuXray local patch: MATCH fallback lane
+ 	"dns":          true,
+ 	"apps.enabled": true, "apps.smart-dns": true,
+ 	"apps.direct": true, "apps.smart": true, "apps.proxy": true,
+@@ -789,6 +816,7 @@
+ 	defer func() {
+ 		if undoDNS != nil {
+ 			undoDNS()
++			flushDNSCache()
+ 		}
+ 	}()
+ 	begin(func(d *conf.Doc) error {
+@@ -801,6 +829,7 @@
+ 			}
+ 			undoDNS = undo
+ 			log.Printf("yamabiko: DNS via the tunnel: %v (dns = [] leaves the system's resolvers alone)", to)
++			flushDNSCache()
+ 			return nil
+ 		}
+ 		if desk != nil {
+diff -ruN a/internal/yamabiko/rules.go b/internal/yamabiko/rules.go
+--- a/internal/yamabiko/rules.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/rules.go	2026-12-31 10:09:54
+@@ -31,6 +31,9 @@
+ 	each  bool                 // it is for each connection to say where it goes, and not for its name or address alone
+ 	out   bool                 // and one may go direct then
+ 	led   []netip.Prefix       // the devices that a line may refuse something, or ask about it: all that they send comes in for that
++	// fallback is route.default-lane (TsuXray local patch): the lane of
++	// everything no rule names -- Clash MATCH fallback.
++	fallback string
+ }
+ 
+ // ways are where a rule may send what it is about without a lane or an exit.
+@@ -61,7 +64,7 @@
+ 
+ // routing is which lane a connection goes by by rs.
+ func (rs ruleSet) routing(apps *appsRouter, desk *names.Desk) *laneRouting {
+-	return &laneRouting{apps: apps, desk: desk, alone: rs.where, own: rs.own, weighs: rs.who.Reads["rtt"]}
++	return &laneRouting{apps: apps, desk: desk, alone: rs.where, own: rs.own, weighs: rs.who.Reads["rtt"], fallback: rs.fallback}
+ }
+ 
+ // ruleLines are the rules of a configuration as they are written now. One of up to 313.43 has the
+@@ -100,6 +103,13 @@
+ 	if rs.lanes, err = lanesFromDoc(d); err != nil {
+ 		return rs, err
+ 	}
++	fallback := strings.ToLower(strings.TrimSpace(d.Str("route.default-lane", "")))
++	if fallback != "" && fallback != blockedLane {
++		if _, ok := rs.lanes[fallback]; !ok {
++			return rs, fmt.Errorf("route.default-lane %q is not a lane of [lanes]", fallback)
++		}
++	}
++	rs.fallback = fallback
+ 	rs.own = map[string]bool{}
+ 	exits := map[string]string{}
+ 	for _, name := range exitsNamed(d) {
+@@ -140,6 +150,15 @@
+ 		return strings.TrimPrefix(perhaps(name, there), "; ")
+ 	}
+ 	lines := slices.DeleteFunc(ruleLines(d), func(line string) bool { return line == "" || line[0] == '#' })
++	// TsuXray local patch: lanes set to direct/block/proxy become the same
++	// verdict in the rule line; TUN and socks mode both read them this way.
++	lanesTarget := map[string]string{}
++	for lane, exits := range rs.lanes {
++		if len(exits) > 0 {
++			lanesTarget[strings.ToLower(lane)] = exits[0]
++		}
++	}
++	lines = rewriteLaneRules(lines, lanesTarget)
+ 	kinds, whats, goes := make([]string, len(lines)), make([]string, len(lines)), make([]string, len(lines))
+ 	for i, line := range lines {
+ 		kind, what, field, ok := rs.who.Fields(line)
+diff -ruN a/internal/yamabiko/socksmode.go b/internal/yamabiko/socksmode.go
+--- a/internal/yamabiko/socksmode.go	2026-12-31 00:35:55
++++ b/internal/yamabiko/socksmode.go	2026-12-31 10:09:54
+@@ -105,14 +105,30 @@
+ // It runs until parent is done or the inbound fails. ready, when not nil, is
+ // called once the inbound is listening, with the address it listens on.
+ func runSocksMode(parent context.Context, doc *conf.Doc, cfg relay.Config, addrs []*net.UDPAddr, exitNames []string, socksAddr, cfgPath string, ready func(net.Addr)) error {
++	// TsuXray local patch: nodes = [...] + [lanes] are supported in proxy mode.
++	nodes, err := nodesFromDoc(doc)
++	if err != nil {
++		return err
++	}
++	if len(nodes) > 0 {
++		return runSocksNodes(parent, doc, cfg, nodes, socksAddr, cfgPath, ready)
++	}
+ 	if len(addrs) == 0 {
+-		return errors.New("socks-listen needs exits/server (nodes not supported in socks mode yet)")
++		return errors.New("socks-listen needs exits/server or nodes")
+ 	}
+ 	ctx, stop := context.WithCancel(parent)
+ 	defer stop()
+ 
+ 	localPfx, local6 := tunAddrs(doc) // validated at startup
+ 
++	router, err := newSocksRoute(doc, cfgPath)
++	if err != nil {
++		return err
++	}
++	if nr, ar, dr, ln := router.count(); nr+ar+dr+ln > 0 {
++		log.Printf("yamabiko: SOCKS split routing ON: %d name rules, %d address rules, %d direct CIDRs, %d lanes", nr, ar, dr, ln)
++	}
++
+ 	resolver, err := proxyResolver(doc)
+ 	if err != nil {
+ 		return err
+@@ -214,15 +230,22 @@
+ 		return nil
+ 	}, "streams_tcp", "streams_udp")
+ 	dialer := dialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+-		return by.Load().DialContext(ctx, network, addr)
++		return router.dial(ctx, network, addr, func(ctx context.Context, network, addr string) (net.Conn, error) {
++			return by.Load().DialContext(ctx, network, addr)
++		}, nil)
+ 	})
+ 	access, err := socksAccess(doc)
+ 	if err != nil {
+ 		return err
+ 	}
+ 	access.Logf = log.Printf
+-	inbound := socks.NewServer(ln, bookedDialer{dialer, view, socks.Client, func(flowKey) flows.Way {
+-		return flows.Way{Exit: exitNames[max(0, min(client.ActiveServer(), len(exitNames)-1))]}
++	inbound := socks.NewServer(ln, bookedDialer{dialer, view, socks.Client, func(k flowKey) flows.Way {
++		act := router.action(k.Dst.String())
++		exit := act.exit
++		if exit == "" {
++			exit = exitNames[max(0, min(client.ActiveServer(), len(exitNames)-1))]
++		}
++		return flows.Way{Exit: exit, Lane: act.lane}
+ 	}})
+ 	if err := inbound.SetAccess(access); err != nil {
+ 		return err
+diff -ruN a/internal/yamabiko/socksnodes.go b/internal/yamabiko/socksnodes.go
+--- a/internal/yamabiko/socksnodes.go	1970-01-01 08:00:00
++++ b/internal/yamabiko/socksnodes.go	2026-12-31 10:09:54
+@@ -0,0 +1,408 @@
++// TsuXray local patch: multi-node and per-lane routing for the SOCKS/HTTP
++// local-proxy mode. Each node used by the active lane or a policy lane gets
++// its own relay client (streams + netstack fallback); route.rules/[lanes]
++// choose which client dials each proxied connection.
++package yamabiko
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"log"
++	"net"
++	"net/netip"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/AFK-in-RL/tsubasa/conf"
++	"github.com/AFK-in-RL/tsubasa/link"
++	"github.com/AFK-in-RL/tsubasa/metrics"
++	"github.com/AFK-in-RL/tsubasa/netstack"
++	"github.com/AFK-in-RL/tsubasa/news"
++	"github.com/AFK-in-RL/tsubasa/relay"
++	"github.com/AFK-in-RL/tsubasa/subscribe"
++	"github.com/AFK-in-RL/yamabiko/internal/flows"
++	"github.com/AFK-in-RL/yamabiko/internal/socks"
++)
++
++// socksNodeClient is one node of the proxy: its relay client, its own
++// netstack (for UDP/fallback packets) and the stream dialer that carries a
++// connection through it.
++type socksNodeClient struct {
++	name     string
++	client   *relay.Client
++	dialer   *streamDialer
++	ns       *netstack.Originator
++	cancel   context.CancelFunc
++	ready    chan struct{}
++	readyOne sync.Once
++	failed   atomic.Pointer[string]
++}
++
++func (n *socksNodeClient) markReady() {
++	n.readyOne.Do(func() { close(n.ready) })
++}
++
++func (n *socksNodeClient) fail(err error) {
++	msg := err.Error()
++	n.failed.Store(&msg)
++	n.markReady()
++}
++
++// dial waits for the node's session, then carries the connection through it.
++// A lane whose exit has not answered is refused (as TUN mode closes it).
++func (n *socksNodeClient) dial(ctx context.Context, network, addr string) (net.Conn, error) {
++	timer := time.NewTimer(5 * time.Second)
++	defer timer.Stop()
++	select {
++	case <-n.ready:
++	case <-ctx.Done():
++		return nil, ctx.Err()
++	case <-timer.C:
++		return nil, fmt.Errorf("lane exit %q has not answered yet", n.name)
++	}
++	if why := n.failed.Load(); why != nil {
++		return nil, errors.New(*why)
++	}
++	return n.dialer.DialContext(ctx, network, addr)
++}
++
++func (n *socksNodeClient) close() {
++	if n.cancel != nil {
++		n.cancel()
++	}
++	if n.ns != nil {
++		n.ns.Close()
++	}
++}
++
++// newSocksNodeClient builds the client for one node: its own originator
++// netstack, relay client (via chain when the node names one) and dialer.
++func newSocksNodeClient(parent context.Context, base relay.Config, n subscribe.Node, addr *net.UDPAddr,
++	local netip.Addr, local6 netip.Prefix, resolver netip.Addr, mtu uint32, keepalive time.Duration,
++	streamsTCP, streamsUDP bool) (*socksNodeClient, error) {
++	nb := applyNode(base, n, base.PSK)
++	if err := nb.Cfg.Validate(); err != nil {
++		return nil, fmt.Errorf("node %q config: %v", n.Name, err)
++	}
++	if w := relay.ObfsWarning(nb.Cfg.Obfs || nb.Cfg.Look != "", addr.String()); w != "" {
++		log.Printf("yamabiko: %s", w)
++	}
++	if w := relay.PrefixWarning(nb.Cfg.Transport, nb.Cfg.Obfs, nb.Cfg.ObfsPrefix, nb.Cfg.Look, addr.String()); w != "" {
++		log.Printf("yamabiko: %s", w)
++	}
++	ctx, cancel := context.WithCancel(parent)
++	q := make(chan []byte, 512)
++	ns, err := netstack.NewOriginator(mtu, local, resolver, func(p []byte) error {
++		select {
++		case q <- append([]byte(nil), p...):
++		default: // drop on overflow rather than stall the stack
++		}
++		return nil
++	})
++	if err != nil {
++		cancel()
++		return nil, err
++	}
++	if local6.IsValid() {
++		if err := ns.AddAddress(local6.Addr()); err != nil {
++			cancel()
++			ns.Close()
++			return nil, err
++		}
++	}
++	go ns.Run(ctx)
++	app := &originatorApp{ns: ns, q: q, wake: make(chan struct{}, 1)}
++	var client *relay.Client
++	if nb.Via != nil {
++		hop, inner := nb.Cfg, nb.Cfg
++		hop.PSK = nb.Via
++		inner.MaxWire, _ = relay.CarriedSizes(nb.Cfg.MaxWire)
++		client = relay.NewCarriedClientVia(app, []*net.UDPAddr{addr}, hop, inner, keepalive)
++	} else {
++		client = relay.NewPacketClient(app, []*net.UDPAddr{addr}, nb.Cfg, keepalive)
++	}
++	dialer := &streamDialer{fallback: ns}
++	if streamsUDP {
++		dialer.udp = client
++	}
++	if streamsTCP {
++		dialer.streams = client
++	}
++	return &socksNodeClient{name: n.Name, client: client, dialer: dialer, ns: ns, cancel: cancel, ready: make(chan struct{})}, nil
++}
++
++// socksPool is the proxy's transport as the control plane sees it: the
++// default lane's node is the active one; the rest run for their lanes.
++type socksPool struct {
++	ctx         context.Context
++	names       []string
++	nodes       map[string]*socksNodeClient
++	defaultName string
++	activeIdx   int
++	view        *flowsView
++	router      *socksRoute
++	ready       atomic.Bool
++	defaultErr  atomic.Pointer[string]
++}
++
++func (p *socksPool) node(name string) *socksNodeClient { return p.nodes[name] }
++
++func (p *socksPool) Start(ctx context.Context) error {
++	def := p.nodes[p.defaultName]
++	if def == nil {
++		err := fmt.Errorf("active node %q is not available", p.defaultName)
++		msg := err.Error()
++		p.defaultErr.Store(&msg)
++		return err
++	}
++	// Start the lane-only nodes beside the default one, so they are up when
++	// the first connection for a lane arrives.
++	for name, n := range p.nodes {
++		if name == p.defaultName {
++			continue
++		}
++		go func(n *socksNodeClient) {
++			if err := n.client.Start(ctx); err != nil {
++				if ctx.Err() == nil {
++					n.fail(err)
++				}
++				return
++			}
++			n.markReady()
++			log.Printf("yamabiko: node %q is up (lane exit ready)", n.name)
++		}(n)
++	}
++	if err := def.client.Start(ctx); err != nil {
++		if ctx.Err() == nil {
++			msg := err.Error()
++			p.defaultErr.Store(&msg)
++		}
++		return err
++	}
++	def.markReady()
++	p.ready.Store(true)
++	return nil
++}
++
++func (p *socksPool) defaultNode() *socksNodeClient { return p.nodes[p.defaultName] }
++
++func (p *socksPool) Stats() relay.Stats {
++	if n := p.defaultNode(); n != nil {
++		return n.client.Stats()
++	}
++	return relay.Stats{}
++}
++
++func (p *socksPool) Hops() []link.HopStatus {
++	if n := p.defaultNode(); n != nil {
++		return n.client.Hops()
++	}
++	return nil
++}
++
++// Paths is how each path of the default node's session stands, so /status
++// carries the same multi-path view in local-proxy mode as in TUN mode.
++func (p *socksPool) Paths() []link.PathStat {
++	if n := p.defaultNode(); n != nil {
++		return n.client.Paths()
++	}
++	return nil
++}
++
++func (p *socksPool) ActiveServer() int   { return p.activeIdx }
++func (p *socksPool) ServerCount() int    { return len(p.names) }
++func (p *socksPool) SwitchTo(i int) error {
++	if i == p.activeIdx {
++		return nil
++	}
++	return errors.New("local proxy: switching the default node needs a restart")
++}
++
++func (p *socksPool) Waiting() (name, problem string, waiting bool) {
++	if p.ready.Load() {
++		return "", "", false
++	}
++	name = p.defaultName
++	if why := p.defaultErr.Load(); why != nil {
++		problem = *why
++	}
++	return name, problem, true
++}
++
++func (p *socksPool) Flows() []flowView    { return p.view.look(nil, "") }
++func (p *socksPool) FlowNews() *news.News { return &p.view.book.News }
++func (p *socksPool) CutFlows(name string) int { return p.view.cut(name) }
++
++// runSocksNodes runs the SOCKS/HTTP proxy with nodes = [...] and [lanes]:
++// every node used by the active lane or a policy lane gets its own client,
++// and each proxied connection is routed by route.rules / route.direct /
++// route.domestic / [lanes].
++func runSocksNodes(parent context.Context, doc *conf.Doc, cfg relay.Config, nodes []subscribe.Node, socksAddr, cfgPath string, ready func(net.Addr)) error {
++	ctx, stop := context.WithCancel(parent)
++	defer stop()
++
++	localPfx, local6 := tunAddrs(doc) // validated at startup
++	router, err := newSocksRoute(doc, cfgPath)
++	if err != nil {
++		return err
++	}
++	activeNode, ok := pickNode(nodes, configActive(doc))
++	if !ok {
++		return fmt.Errorf("active node %q does not exist", doc.Str("active", ""))
++	}
++	router.defaultExit = activeNode.Name
++	lanes, err := lanesFromDoc(doc)
++	if err != nil {
++		return err
++	}
++	if nr, ar, dr, ln := router.count(); nr+ar+dr+ln > 0 {
++		log.Printf("yamabiko: SOCKS split routing ON: %d name rules, %d address rules, %d direct CIDRs, %d lanes (default node %q)", nr, ar, dr, ln, activeNode.Name)
++	}
++
++	resolver, err := parseIPv4ConfigAddr("apps.smart-dns", doc.Str("apps.smart-dns", "1.1.1.1"), "1.1.1.1")
++	if err != nil {
++		return err
++	}
++	mtu := uint32(tunMTU(doc))
++	keepalive := doc.Dur("keepalive", defaultKeepalive)
++	streamsTCP, streamsUDP := doc.Bool("streams.tcp", true), doc.Bool("streams.udp", false)
++
++	nodeByName := make(map[string]subscribe.Node, len(nodes))
++	nodeNames := make([]string, 0, len(nodes))
++	for _, n := range nodes {
++		nodeByName[n.Name] = n
++		nodeNames = append(nodeNames, n.Name)
++	}
++	// Nodes to bring up: the active/default one and every node a lane names.
++	used := map[string]bool{activeNode.Name: true}
++	for _, targets := range lanes {
++		for _, target := range targets {
++			t := strings.TrimSpace(target)
++			switch strings.ToLower(t) {
++			case "", "proxy", "direct", "block", "reject":
++				continue
++			}
++			if _, ok := nodeByName[t]; ok {
++				used[t] = true
++			} else {
++				log.Printf("yamabiko: lane is set to %q, which is no node of the config; its connections are refused", t)
++			}
++		}
++	}
++	resolved := resolveNodes(ctx, nodes)
++	clients := map[string]*socksNodeClient{}
++	defer func() {
++		for _, n := range clients {
++			n.close()
++		}
++	}()
++	for _, n := range nodes {
++		if !used[n.Name] {
++			continue
++		}
++		addr := resolved[n.Server]
++		if addr == nil {
++			var rerr error
++			if addr, rerr = net.ResolveUDPAddr("udp", n.Server); rerr != nil {
++				if n.Name == activeNode.Name {
++					return fmt.Errorf("node %q address %q: %v", n.Name, n.Server, rerr)
++				}
++				log.Printf("yamabiko: node %q address %q: %v; its lane stays closed", n.Name, n.Server, rerr)
++				continue
++			}
++		}
++		nc, cerr := newSocksNodeClient(ctx, cfg, n, addr, localPfx.Addr(), local6, resolver, mtu, keepalive, streamsTCP, streamsUDP)
++		if cerr != nil {
++			if n.Name == activeNode.Name {
++				return cerr
++			}
++			log.Printf("yamabiko: node %q: %v; its lane stays closed", n.Name, cerr)
++			continue
++		}
++		clients[n.Name] = nc
++		log.Printf("yamabiko: reaching node %q via %s (transport=%s obfs=%v)", n.Name, addr, n.Transport, n.Obfs)
++	}
++	if clients[activeNode.Name] == nil {
++		return fmt.Errorf("active node %q could not be prepared", activeNode.Name)
++	}
++	activeIdx := 0
++	for i, name := range nodeNames {
++		if name == activeNode.Name {
++			activeIdx = i
++			break
++		}
++	}
++	view := newFlowsView()
++	pool := &socksPool{ctx: ctx, names: nodeNames, nodes: clients, defaultName: activeNode.Name, activeIdx: activeIdx, view: view, router: router}
++
++	var changed <-chan struct{}
++	if cfgPath != "" {
++		changed = conf.Changes(ctx, cfgPath)
++	}
++	if addr := controlOf(doc); addr != "" {
++		stopControl, where, err := runControl(addr, pool, nodeNames, cfgPath, nil, nil, stop)
++		if err != nil {
++			return errors.New("control plane: " + err.Error())
++		}
++		defer stopControl()
++		log.Printf("yamabiko: control plane at %s", where)
++	}
++	if err := pool.Start(ctx); err != nil {
++		if ctx.Err() != nil {
++			return nil
++		}
++		return err
++	}
++
++	ln, err := net.Listen("tcp", socksAddr)
++	if err != nil {
++		return err
++	}
++	defer ln.Close()
++	socksDone := make(chan error, 1)
++	dialer := dialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
++		return router.dial(ctx, network, addr, nil, clients)
++	})
++	access, err := socksAccess(doc)
++	if err != nil {
++		return err
++	}
++	access.Logf = log.Printf
++	inbound := socks.NewServer(ln, bookedDialer{dialer, view, socks.Client, func(k flowKey) flows.Way {
++		act := router.action(k.Dst.String())
++		return flows.Way{Exit: act.exit, Lane: act.lane}
++	}})
++	if err := inbound.SetAccess(access); err != nil {
++		return err
++	}
++	go func() { socksDone <- inbound.Run(ctx) }()
++	if ready != nil {
++		ready(ln.Addr())
++	}
++	go watchSocksAccess(ctx, changed, cfgPath, inbound, socksAddr)
++	log.Printf("yamabiko: SOCKS5/HTTP inbound on %s -> tsubasa nodes (default %q, %d active clients, %d lanes; system-proxy mode, no TUN); serves %s",
++		socksAddr, activeNode.Name, len(clients), len(lanes), describeSocksAccess(socksAddr, access))
++
++	if addr := strings.TrimSpace(doc.Str("metrics", "")); addr != "" {
++		undo, err := metrics.Serve(addr, pool.Stats, pool.Hops)
++		if err != nil {
++			return fmt.Errorf("metrics: %v", err)
++		}
++		defer undo()
++	}
++	select {
++	case <-ctx.Done():
++		for _, n := range clients {
++			waitWires(n.client)
++		}
++		return nil
++	case err := <-socksDone:
++		if err == nil {
++			return errors.New("SOCKS/HTTP server stopped unexpectedly")
++		}
++		return err
++	}
++}
+diff -ruN a/internal/yamabiko/socksnodes_test.go b/internal/yamabiko/socksnodes_test.go
+--- a/internal/yamabiko/socksnodes_test.go	1970-01-01 08:00:00
++++ b/internal/yamabiko/socksnodes_test.go	2026-12-31 10:09:54
+@@ -0,0 +1,144 @@
++package yamabiko
++
++import (
++	"bytes"
++	"context"
++	"fmt"
++	"io"
++	"log"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/AFK-in-RL/tsubasa/crypto"
++	"github.com/AFK-in-RL/tsubasa/relay"
++	"github.com/AFK-in-RL/tsubasa/sizing"
++)
++
++func startSocksTestServer(t *testing.T, ctx context.Context, pw string) *net.UDPAddr {
++	t.Helper()
++	wire, err := relay.ListenUDP("127.0.0.1:0", false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { wire.Close() })
++	upstream, _ := net.ResolveUDPAddr("udp", "127.0.0.1:9")
++	cfg := relay.Config{PSK: crypto.DerivePSK(pw), Win: sizing.Window{Lo: 312, Hi: 532}, MaxWire: 1452, Policy: sizing.Auto, Streams: true,
++		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
++			return (&net.Dialer{}).DialContext(ctx, network, addr)
++		}}
++	go relay.NewServer(wire, upstream, cfg).Run(ctx)
++	return wire.LocalAddr().(*net.UDPAddr)
++}
++
++func TestSocksModeNodesAndLanes(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	srvA := startSocksTestServer(t, ctx, "pw-a")
++	srvB := startSocksTestServer(t, ctx, "pw-b")
++	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		_, _ = io.WriteString(w, "hello-through-lane")
++	}))
++	defer target.Close()
++	tu, _ := url.Parse(target.URL)
++	targetAddr := tu.Host
++
++	// Reserve a local port for the proxy.
++	probe, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	proxyAddr := probe.Addr().String()
++	probe.Close()
++
++	var logs bytes.Buffer
++	oldOut := log.Writer()
++	log.SetOutput(&logs)
++	defer log.SetOutput(oldOut)
++
++	cfgText := fmt.Sprintf(`
++nodes = ["tsubasa://pw-a@%s#A", "tsubasa://pw-b@%s#B"]
++active = "A"
++socks-listen = %q
++verbose = true
++[lanes]
++lane-b = "B"
++lane-direct = "direct"
++lane-block = "block"
++[route]
++domestic = "none"
++rules = ["domain,localhost,lane-b", "cidr,127.0.0.1/32,lane-direct", "domain,blocked.invalid,lane-block"]
++`, srvA.String(), srvB.String(), proxyAddr)
++
++	ready := make(chan net.Addr, 1)
++	errc := make(chan error, 1)
++	go func() { errc <- RunProxy(ctx, []byte(cfgText), func(a net.Addr) { ready <- a }) }()
++	select {
++	case a := <-ready:
++		if a.String() != proxyAddr {
++			t.Fatalf("proxy listens on %v, want %v", a, proxyAddr)
++		}
++	case err := <-errc:
++		t.Fatalf("RunProxy: %v", err)
++	case <-time.After(15 * time.Second):
++		t.Fatal("proxy did not become ready")
++	}
++
++	proxyURL, _ := url.Parse("socks5://" + proxyAddr)
++	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 10 * time.Second}
++	resp, err := client.Get("http://localhost:" + portOf(t, targetAddr) + "/")
++	if err != nil {
++		t.Fatalf("GET via lane B: %v\nlogs:\n%s", err, logs.String())
++	}
++	body, _ := io.ReadAll(resp.Body)
++	resp.Body.Close()
++	if string(body) != "hello-through-lane" {
++		t.Fatalf("body via lane B = %q", body)
++	}
++	if !strings.Contains(logs.String(), "socks route localhost:") || !strings.Contains(logs.String(), "node:B") {
++		t.Fatalf("lane B not chosen; logs:\n%s", logs.String())
++	}
++
++	// Direct rule: 127.0.0.1 goes direct (host net.Dialer).
++	resp, err = client.Get("http://" + targetAddr + "/")
++	if err != nil {
++		t.Fatalf("GET direct: %v", err)
++	}
++	body, _ = io.ReadAll(resp.Body)
++	resp.Body.Close()
++	if string(body) != "hello-through-lane" {
++		t.Fatalf("body direct = %q", body)
++	}
++	if !strings.Contains(logs.String(), "socks route "+targetAddr+" -> direct") {
++		t.Fatalf("direct rule not logged; logs:\n%s", logs.String())
++	}
++
++	// Block rule: refused.
++	_, err = client.Get("http://blocked.invalid:80/")
++	if err == nil {
++		t.Fatal("blocked.invalid was not refused")
++	}
++	if !strings.Contains(logs.String(), "blocked by rule") && !strings.Contains(logs.String(), "node:") && !strings.Contains(logs.String(), "-> block") {
++		t.Fatalf("block rule not applied; logs:\n%s", logs.String())
++	}
++
++	cancel()
++	select {
++	case <-errc:
++	case <-time.After(5 * time.Second):
++		t.Fatal("RunProxy did not stop")
++	}
++}
++
++func portOf(t *testing.T, hostport string) string {
++	t.Helper()
++	_, port, err := net.SplitHostPort(hostport)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return port
++}
+diff -ruN a/internal/yamabiko/socksroute.go b/internal/yamabiko/socksroute.go
+--- a/internal/yamabiko/socksroute.go	1970-01-01 08:00:00
++++ b/internal/yamabiko/socksroute.go	2026-12-31 10:09:54
+@@ -0,0 +1,175 @@
++// TsuXray local patch: split routing and per-lane node selection for the
++// SOCKS/HTTP local-proxy mode (upstream 313.33-313.71 ignores route rules,
++// route.direct, route.domestic and lanes in socks mode).
++package yamabiko
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"log"
++	"net"
++	"net/netip"
++	"strings"
++
++	"github.com/AFK-in-RL/tsubasa/conf"
++	"github.com/AFK-in-RL/yamabiko/internal/names"
++)
++
++type socksKind int
++
++const (
++	socksKindNode socksKind = iota
++	socksKindDirect
++	socksKindBlock
++)
++
++type socksAction struct {
++	kind socksKind
++	exit string // node name; "" means the legacy single client
++	lane string // lane name, for display
++	why  string
++}
++
++func (a socksAction) String() string {
++	switch a.kind {
++	case socksKindDirect:
++		return "direct"
++	case socksKindBlock:
++		return "block"
++	}
++	if a.exit == "" {
++		return "proxy"
++	}
++	return "node:" + a.exit
++}
++
++// socksRoute classifies SOCKS/HTTP proxy targets using route.rules,
++// route.direct, route.domestic and [lanes], which upstream socks mode ignores.
++// The rules are read by readRules (same parser as TUN mode, including the
++// lane-target rewrite for direct/block/proxy lanes).
++type socksRoute struct {
++	rules       *names.Rules
++	directNets  []netip.Prefix
++	lanes       map[string]string // lower-cased lane -> raw target (node name / proxy / direct / block)
++	defaultExit string            // active node for nodes mode; "" for legacy exits/server
++	verbose     bool
++}
++
++func newSocksRoute(doc *conf.Doc, cfgPath string) (*socksRoute, error) {
++	rs, err := readRules(doc, cfgPath, true)
++	if err != nil {
++		return nil, err
++	}
++	r := &socksRoute{rules: rs.where, lanes: map[string]string{}, verbose: doc.Bool("verbose", false)}
++	for k, v := range rs.lanes {
++		if len(v) > 0 {
++			r.lanes[strings.ToLower(k)] = strings.TrimSpace(v[0])
++		}
++	}
++	addPrefix := func(s string) {
++		s = strings.TrimSpace(s)
++		if p, err := netip.ParsePrefix(s); err == nil {
++			r.directNets = append(r.directNets, p.Masked())
++		} else if a, err := netip.ParseAddr(s); err == nil {
++			r.directNets = append(r.directNets, netip.PrefixFrom(a, a.BitLen()))
++		}
++	}
++	if home, _ := domesticOf(doc); home != "" && home != domesticNone {
++		for _, s := range domesticCIDRs(doc) {
++			addPrefix(s)
++		}
++	}
++	for _, s := range doc.Strs("route.direct") {
++		addPrefix(s)
++	}
++	return r, nil
++}
++
++func (r *socksRoute) count() (nameRules, addrRules, directNets, lanes int) {
++	return r.rules.Len(), 0, len(r.directNets), len(r.lanes)
++}
++
++func (r *socksRoute) actionFor(verdict names.Verdict, lane, why string) socksAction {
++	if lane != "" {
++		target, ok := r.lanes[strings.ToLower(lane)]
++		if !ok {
++			return socksAction{kind: socksKindBlock, lane: strings.ToLower(lane), why: "unknown lane " + lane + " (" + why + ")"}
++		}
++		return r.actionForTarget(target, strings.ToLower(lane), why)
++	}
++	switch verdict {
++	case names.Direct:
++		return socksAction{kind: socksKindDirect, why: why}
++	case names.Block:
++		return socksAction{kind: socksKindBlock, why: why}
++	default:
++		return socksAction{kind: socksKindNode, exit: r.defaultExit, why: why}
++	}
++}
++
++func (r *socksRoute) actionForTarget(target, lane, why string) socksAction {
++	t := strings.TrimSpace(target)
++	switch strings.ToLower(t) {
++	case "", "proxy":
++		return socksAction{kind: socksKindNode, exit: r.defaultExit, lane: lane, why: why}
++	case "direct":
++		return socksAction{kind: socksKindDirect, lane: lane, why: why}
++	case "block", "reject":
++		return socksAction{kind: socksKindBlock, lane: lane, why: why}
++	default:
++		return socksAction{kind: socksKindNode, exit: t, lane: lane, why: why}
++	}
++}
++
++// action decides where a connection to addr (host:port) goes.
++func (r *socksRoute) action(addr string) socksAction {
++	host, _, err := net.SplitHostPort(addr)
++	if err != nil {
++		host = addr
++	}
++	host = strings.Trim(host, "[]")
++	if ip, err := netip.ParseAddr(host); err == nil {
++		ip = ip.Unmap()
++		if rule := r.rules.Net(ip); rule != nil {
++			return r.actionFor(rule.Verdict, rule.Lane, rule.Text)
++		}
++		for _, p := range r.directNets {
++			if p.Contains(ip) {
++				return socksAction{kind: socksKindDirect, why: "route.direct/domestic"}
++			}
++		}
++		return socksAction{kind: socksKindNode, exit: r.defaultExit, why: "default"}
++	}
++	if v, rule := r.rules.Match(host); v != names.None && rule != nil {
++		return r.actionFor(v, rule.Lane, rule.Text)
++	}
++	return socksAction{kind: socksKindNode, exit: r.defaultExit, why: "default"}
++}
++
++// dial carries a proxied connection: direct, refused, or through the node a
++// lane names. via is the legacy single client's dialer (nodes mode has nil).
++func (r *socksRoute) dial(ctx context.Context, network, addr string, via func(context.Context, string, string) (net.Conn, error), nodes map[string]*socksNodeClient) (net.Conn, error) {
++	act := r.action(addr)
++	if r.verbose {
++		log.Printf("yamabiko: socks route %s -> %s (%s)", addr, act, act.why)
++	}
++	switch act.kind {
++	case socksKindDirect:
++		return (&net.Dialer{}).DialContext(ctx, network, addr)
++	case socksKindBlock:
++		return nil, fmt.Errorf("blocked by rule: %s", act.why)
++	default:
++		if act.exit == "" {
++			if via != nil {
++				return via(ctx, network, addr)
++			}
++			return nil, errors.New("no exit for the default lane")
++		}
++		n := nodes[act.exit]
++		if n == nil {
++			return nil, fmt.Errorf("exit %q is not configured", act.exit)
++		}
++		return n.dial(ctx, network, addr)
++	}
++}
+diff -ruN a/internal/yamabiko/socksroute_test.go b/internal/yamabiko/socksroute_test.go
+--- a/internal/yamabiko/socksroute_test.go	1970-01-01 08:00:00
++++ b/internal/yamabiko/socksroute_test.go	2026-12-31 10:09:54
+@@ -0,0 +1,61 @@
++package yamabiko
++
++import (
++	"testing"
++
++	"github.com/AFK-in-RL/tsubasa/conf"
++)
++
++func TestSocksRouteLanesAndRules(t *testing.T) {
++	doc, err := conf.Parse([]byte(`
++nodes = ["tsubasa://pw@127.0.0.1:15301#A", "tsubasa://pw@127.0.0.1:15302#B"]
++active = "A"
++socks-listen = "127.0.0.1:1080"
++[lanes]
++yt = "B"
++apple = "direct"
++ads = "block"
++home = "proxy"
++[route]
++domestic = "none"
++direct = ["192.168.0.0/16"]
++rules = [
++  "suffix,youtube.com,yt",
++  "suffix,apple.com,apple",
++  "suffix,ads.example,ads",
++  "suffix,cn.example,direct",
++  "suffix,via.example,home",
++  "cidr,203.0.113.0/24,yt",
++  "cidr,198.51.100.0/24,direct",
++]
++`))
++	if err != nil {
++		t.Fatal(err)
++	}
++	r, err := newSocksRoute(doc, "")
++	if err != nil {
++		t.Fatal(err)
++	}
++	r.defaultExit = "A"
++	cases := []struct {
++		addr string
++		kind socksKind
++		exit string
++	}{
++		{"www.youtube.com:443", socksKindNode, "B"},
++		{"www.apple.com:443", socksKindDirect, ""},
++		{"x.ads.example:80", socksKindBlock, ""},
++		{"a.cn.example:80", socksKindDirect, ""},
++		{"a.via.example:80", socksKindNode, "A"},
++		{"203.0.113.7:443", socksKindNode, "B"},
++		{"198.51.100.7:443", socksKindDirect, ""},
++		{"192.168.1.9:80", socksKindDirect, ""},
++		{"example.org:443", socksKindNode, "A"},
++	}
++	for _, c := range cases {
++		act := r.action(c.addr)
++		if act.kind != c.kind || act.exit != c.exit {
++			t.Errorf("action(%q) = kind %v exit %q (%s), want kind %v exit %q", c.addr, act.kind, act.exit, act, c.kind, c.exit)
++		}
++	}
++}

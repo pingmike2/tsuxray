@@ -7,3 +7,4 @@ ios/Frameworks/
 ios/Tunnel/Assets/*.dat
 ios/TsuXray.xcodeproj/
 .hermes/
+.DS_Store

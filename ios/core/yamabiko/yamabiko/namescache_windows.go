@@ -10,10 +10,18 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/AFK-in-RL/tsubasa/local"
 )
 
+// cacheDir is a directory only administrators read where yamabiko runs as one, as it does with its adapter, and else the
+// user's own.
 func cacheDir() string {
-	if dir := os.Getenv("ProgramData"); dir != "" {
+	if windows.GetCurrentProcessToken().IsElevated() {
+		if dir := local.StateDir(); dir != "" {
+			return dir
+		}
+	} else if dir, err := os.UserCacheDir(); err == nil {
 		return filepath.Join(dir, "tsubasa")
 	}
 	return filepath.Join(os.TempDir(), "tsubasa")

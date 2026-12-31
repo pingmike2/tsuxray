@@ -351,7 +351,7 @@ final class TunnelManager: ObservableObject {
         pendingSwitch = nil
         CommandStore.clear()
         MirrorStore.clear()
-        activeMode = node.isTsubasa ? "tsubasa" : "xray"
+        activeMode = "tsubasa"
         messageTimeouts = 0      // 新会话重新试一次消息通道
 
         var settings = inputSettings
@@ -384,14 +384,9 @@ final class TunnelManager: ObservableObject {
         warnings += groupPlan.warnings
         var tags: [String: String] = [:]
         for item in groupPlan.resolved { tags[item.name] = item.tag }
-        if node.isTsubasa {
-            let named = ConfigBuilder.coreNames(node: node, nodes: nodes, plan: groupPlan.resolved)
-            coreNodeNames = named.names
-            coreNodeList = named.ordered
-        } else {
-            coreNodeNames = [:]
-            coreNodeList = []
-        }
+        let named = ConfigBuilder.coreNames(node: node, nodes: nodes, plan: groupPlan.resolved)
+        coreNodeNames = named.names
+        coreNodeList = named.ordered
         laneTags = tags
         laneRtt = [:]
         laneProblem = [:]
@@ -402,7 +397,7 @@ final class TunnelManager: ObservableObject {
         lossPct = 0
         tunnelDelayMs = nil
 
-        var provider: [String: Any] = [Shared.modeKey: node.isTsubasa ? "tsubasa" : "xray"]
+        var provider: [String: Any] = [Shared.modeKey: "tsubasa"]
         // 名字映射/lane/指纹随配置存进系统：App 被杀重启后 adoptMode 读回同一套，
         // 不用现场重算（重算在重名/改名后会和运行中的核心对不上）。
         if !coreNodeNames.isEmpty {
@@ -414,44 +409,24 @@ final class TunnelManager: ObservableObject {
         }
         if !laneTags.isEmpty { provider[Shared.laneTagsKey] = laneTags }
         var serverAddress = node.endpoint
-        if node.isTsubasa {
-            // 当前节点本身会被核心拒收（整份配置会被拒，报错只说第一个坏节点）——先说清楚
-            if let why = node.tsubasaInvalidReason {
-                problem = "节点「\(node.title)」\(why)，核心会拒绝整份配置。到节点编辑页补上 sni，或重新导入链接。"
-                return
-            }
-            let toml = ConfigBuilder.yamabikoConfig(
-                node: node, nodes: nodes, groups: groups, settings: settings, rules: rules)
-            let derived = await Task.detached(priority: .userInitiated) { () -> (String, String?) in
-                var error: NSError?
-                let keys = TsuxrayDeriveTsubasaKeys(toml, &error)
-                return (keys, error?.localizedDescription)
-            }.value
-            if let failed = derived.1 {
-                problem = "密钥派生失败: \(failed)"
-                return
-            }
-            provider[Shared.configKey] = toml
-            provider[Shared.keysKey] = derived.0
-            serverAddress = "tsubasa \(node.endpoint)"
-        } else {
-            var portError: NSError?
-            let port = TsuxrayFreePorts(1, &portError)
-            if let portError {
-                problem = "找不到空闲端口: \(portError.localizedDescription)"
-                return
-            }
-            guard let socksPort = Int(port) else {
-                problem = "端口不对: \(port)"
-                return
-            }
-            let json = ConfigBuilder.xrayConfig(
-                node: node, nodes: nodes, groups: groups, settings: settings,
-                rules: rules, socksPort: socksPort)
-            provider[Shared.xrayKey] = json
-            provider[Shared.socksPortKey] = socksPort
-            serverAddress = "\(node.type) \(node.endpoint)"
+        if let why = node.tsubasaInvalidReason {
+            problem = "节点「\(node.title)」\(why)，核心会拒绝整份配置。到节点编辑页补上 sni，或重新导入链接。"
+            return
         }
+        let toml = ConfigBuilder.yamabikoConfig(
+            node: node, nodes: nodes, groups: groups, settings: settings, rules: rules)
+        let derived = await Task.detached(priority: .userInitiated) { () -> (String, String?) in
+            var error: NSError?
+            let keys = TsuxrayDeriveTsubasaKeys(toml, &error)
+            return (keys, error?.localizedDescription)
+        }.value
+        if let failed = derived.1 {
+            problem = "密钥派生失败: \(failed)"
+            return
+        }
+        provider[Shared.configKey] = toml
+        provider[Shared.keysKey] = derived.0
+        serverAddress = "tsubasa \(node.endpoint)"
 
         do {
             var loaded = self.manager
@@ -480,7 +455,7 @@ final class TunnelManager: ObservableObject {
                 if manager.connection.status != .disconnected
                     && manager.connection.status != .invalid {
                     problem = "旧隧道停不下来（状态 \(manager.connection.status.rawValue)），"
-                        + "新配置没有生效。到系统设置 → VPN 里关掉 TsuXray 再连接。"
+                        + "新配置没有生效。到系统设置 → VPN 里关掉 TsuBasa 再连接。"
                     return
                 }
             }
@@ -496,7 +471,7 @@ final class TunnelManager: ObservableObject {
             proto.enforceRoutes = false
             proto.disconnectOnSleep = false
             manager.protocolConfiguration = proto
-            manager.localizedDescription = "TsuXray"
+            manager.localizedDescription = "TsuBasa"
             manager.isEnabled = true
             // On-Demand 开：锁屏后扩展被杀/核心 cancel，
             // 解锁后任意流量/网络变化由系统自动拉起，不用进 App。
@@ -648,21 +623,21 @@ final class TunnelManager: ObservableObject {
         }
     }
 
-    private func control(_ method: String, _ target: String) async -> TunnelAnswer? {
-        guard let data = await send(TunnelRequest(op: "control", method: method, target: target))
+    private func control(_ method: String, _ target: String, body: String = "") async -> TunnelAnswer? {
+        guard let data = await send(TunnelRequest(op: "control", method: method, target: target, body: body))
         else { return nil }
         return try? JSONDecoder().decode(TunnelAnswer.self, from: data)
     }
 
-    /// 给分流诊断页用：原样问核心控制面（GET /names、/names/try?name=…）。
-    func controlPublic(_ method: String, _ target: String) async -> TunnelAnswer? {
-        if let answer = await control(method, target) { return answer }
+    /// 给分流诊断页 / Mesh 组网页用：原样问核心控制面（GET /names、/mesh、POST /mesh/join 等）。
+    func controlPublic(_ method: String, _ target: String, body: String = "") async -> TunnelAnswer? {
+        if let answer = await control(method, target, body: body) { return answer }
         // sendProviderMessage 在无签名/自签包上送不到扩展（分流诊断
         // 一直「扩展没回」就是这个）：改走指令文件 + 快照回执，
         // 和切节点同一条已验证通的路。
         let id = UUID().uuidString
         guard CommandStore.write(Command(id: id, op: "control", exit: "",
-                                         lane: nil, method: method, target: target, body: "")) else { return nil }
+                                         lane: nil, method: method, target: target, body: body)) else { return nil }
         for _ in 0..<50 {
             try? await Task.sleep(nanoseconds: 200_000_000)
             if let reply = MirrorStore.read()?.reply, reply.id == id {
@@ -746,24 +721,6 @@ final class TunnelManager: ObservableObject {
                 }
             } else {
                 markStale("拿不到隧道状态（消息和快照都没有）· \(SharedDirectory.diagnosis)")
-            }
-        } else if activeMode == "xray" {
-            await measureTunnelDelay()
-            if let mirror {
-                if !mirrorFresh {
-                    markStale("隧道状态已过期（\(Int(mirrorAge ?? 0)) 秒没更新），扩展可能已停止")
-                } else if mirror.running {
-                    channel = "ok"
-                    if mirrorIsNew { markFresh(at: mirror.time) }
-                } else {
-                    markStale("隧道核心没有在运行"
-                        + (mirror.coreError.isEmpty ? "" : "：\(mirror.coreError)"))
-                }
-            } else if tunnelDelayMs != nil {
-                channel = "ok"
-                markFresh()
-            } else {
-                markStale("扩展没有回应")
             }
         } else {
             channel = "不知道隧道是什么模式"
@@ -1061,36 +1018,6 @@ final class TunnelManager: ObservableObject {
 
         var result = nodeLatency
 
-        // 普通节点：Xray 自带的 pingBatch——每个节点一份只含它一个 outbound 的配置，
-        // 经它 HEAD 一个测速网址。xrayJson 必须是字符串，不是嵌套对象。
-        let xrayNodes = nodes.filter { !$0.isTsubasa }
-        if !xrayNodes.isEmpty {
-            var configs: [[String: Any]] = []
-            for node in xrayNodes {
-                let out = ConfigBuilder.outbound(node)
-                guard let json = try? JSONSerialization.data(
-                    withJSONObject: ["outbounds": [out]]),
-                    let text = String(data: json, encoding: .utf8) else { continue }
-                configs.append(["xrayJson": text, "outboundTag": "proxy"])
-            }
-            if let data = try? JSONSerialization.data(withJSONObject: [
-                "configs": configs, "timeout": 5,
-                "url": "https://www.gstatic.com/generate_204",
-            ]), let request = String(data: data, encoding: .utf8) {
-                let answer = await Task.detached(priority: .userInitiated) {
-                    TsuxrayXrayPing(request)
-                }.value
-                if let raw = answer.data(using: .utf8),
-                   let rows = try? JSONSerialization.jsonObject(with: raw) as? [[String: Any]] {
-                    for (index, row) in rows.enumerated() where index < xrayNodes.count {
-                        let ok = (row["success"] as? Bool) ?? false
-                        let ms = (row["delay"] as? NSNumber)?.int64Value ?? 0
-                        result[xrayNodes[index].id] = ok ? max(1, ms) : 0
-                    }
-                }
-            }
-        }
-
         // tsubasa 节点：核心的握手探测（真实 Handshake，顺带校验密码）。
         // 密钥派生要 64 MiB，只能在 App 进程里做；探测直接走本地网络，不连 VPN 也能测。
         var list: [[String: Any]] = []
@@ -1099,11 +1026,10 @@ final class TunnelManager: ObservableObject {
                 "name": node.id.uuidString,
                 "server": node.endpoint,
                 "password": node.password,
-                "transport": node.transport == "tcp" ? "tcp" : "udp",
-                "obfs": node.obfs,
+                "transport": node.transport,
                 "sni": node.effectiveSNI,
                 "look": node.look,
-                "hello": node.params["hello"] ?? "",
+                "hello": "browser",
                 "via": node.via,
             ])
         }

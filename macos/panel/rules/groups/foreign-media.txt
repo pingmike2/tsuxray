@@ -1,0 +1,46 @@
+# TsuXray 在线分流 - 国外媒体 (国外媒体)
+# 格式: classical (DOMAIN-SUFFIX/DOMAIN/IP-CIDR,no-resolve)
+DOMAIN-SUFFIX,disneyplus.com
+DOMAIN-SUFFIX,disney.com
+DOMAIN-SUFFIX,hulu.com
+DOMAIN-SUFFIX,max.com
+DOMAIN-SUFFIX,hbomax.com
+DOMAIN-SUFFIX,primevideo.com
+DOMAIN-SUFFIX,amazonvideo.com
+DOMAIN-SUFFIX,twitch.tv
+DOMAIN-SUFFIX,ttvnw.net
+DOMAIN-SUFFIX,jtvnw.net
+DOMAIN-SUFFIX,spotify.com
+DOMAIN-SUFFIX,scdn.co
+DOMAIN-SUFFIX,twitter.com
+DOMAIN-SUFFIX,x.com
+DOMAIN-SUFFIX,twimg.com
+DOMAIN-SUFFIX,t.co
+DOMAIN-SUFFIX,facebook.com
+DOMAIN-SUFFIX,fbcdn.net
+DOMAIN-SUFFIX,meta.com
+DOMAIN-SUFFIX,instagram.com
+DOMAIN-SUFFIX,cdninstagram.com
+DOMAIN-SUFFIX,whatsapp.com
+DOMAIN-SUFFIX,whatsapp.net
+DOMAIN-SUFFIX,discord.com
+DOMAIN-SUFFIX,discordapp.com
+DOMAIN-SUFFIX,discord.gg
+DOMAIN-SUFFIX,reddit.com
+DOMAIN-SUFFIX,redditmedia.com
+DOMAIN-SUFFIX,redd.it
+DOMAIN-SUFFIX,snapchat.com
+DOMAIN-SUFFIX,pinterest.com
+DOMAIN-SUFFIX,pinimg.com
+DOMAIN-SUFFIX,tumblr.com
+DOMAIN-SUFFIX,threads.net
+DOMAIN-SUFFIX,signal.org
+DOMAIN-SUFFIX,line.me
+DOMAIN-SUFFIX,viber.com
+# IP 段 (no-resolve, 裸 IP 连接也走本组)
+IP-CIDR,31.13.64.0/18,no-resolve
+IP-CIDR,157.240.0.0/16,no-resolve
+IP-CIDR,179.60.192.0/22,no-resolve
+IP-CIDR,185.60.216.0/22,no-resolve
+IP-CIDR,104.244.40.0/21,no-resolve
+IP-CIDR,151.101.0.0/16,no-resolve

@@ -3,12 +3,9 @@ import Foundation
 /// 扩展与 App 之间不变的东西：VPN 配置里放什么键、问什么、答什么。
 enum Shared {
     /// providerConfiguration 的键
-    static let modeKey = "mode"            // tsubasa / xray
+    static let modeKey = "mode"            // tsubasa
     static let configKey = "config"        // yamabiko 的 TOML
     static let keysKey = "keys"            // App 派生好的密码密钥
-    static let xrayKey = "xrayJSON"        // Xray 的 JSON 配置
-    static let socksPortKey = "socksPort"  // Xray SOCKS 入站端口
-    static let assetsKey = "assets"        // geoip.dat / geosite.dat 所在目录
     // 本次连接生成配置时的节点名映射（节点 id 字符串 → 核心里的名字）与分组 lane。
     // App 被杀/重启后靠它恢复「实际节点」对照；现场按当前选中节点重算名字，
     // 重名节点的 #2 后缀顺序会和运行中的核心对不上，切换就会切错/切不动。

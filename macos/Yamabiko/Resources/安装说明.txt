@@ -1,0 +1,87 @@
+TsuBasa 314.03-split1（build 38）— macOS（Apple Silicon / M 系列芯片）
+非官方构建（Unofficial build，core changed）：不是 AFK-in-RL 官方发布，yamabiko 核心含本地补丁；
+上游 LICENSE（PolyForm Noncommercial 1.0.0）与 NOTICE 随 DMG 根目录和 app 内 Resources 一并提供。
+================================================================
+
+1. 安装
+   把 TsuBasa.app 拖进「应用程序」（/Applications）。
+
+2. 首次打开（重要）
+   本应用为本机自构建，使用 ad-hoc 签名，未经 Apple 开发者签名/公证。
+   如果 macOS 提示“无法打开，因为来自身份不明的开发者”：
+
+   a) 在「应用程序」里右键 TsuBasa.app → 打开 → 再点「打开」；
+   b) 若仍被拦截或提示“已损坏”，打开「终端」执行：
+
+      xattr -cr /Applications/TsuBasa.app
+
+   DMG 根目录的 Open-damaged.txt 也保留了一键处理命令；LICENSE 与 NOTICE 也在 DMG 根目录。
+
+3. 配置（314.03 专用，不兼容旧版链接字段）
+   首次打开 TsuBasa 会在
+   ~/Library/Application Support/Yamabiko/yamabiko.toml
+   生成示例配置。把 nodes 里的示例链接换成服务端一键脚本输出的
+   tsubasa:// 链接（或在面板「添加节点」粘贴），保存后再启动。
+
+   314.03 一键脚本输出链接形如：
+   tsubasa://密码@服务器:15300?transport=faketcp-auto&look=quic&hello=browser#名字
+   • 只使用 314.03 核心实际解析的字段：transport/look/sni/hello/via/ip/also。
+     旧链接里的 x-transport、transport=tcp/auto、obfs=tls、fec/cc/streams/hop/max-rate 不再解析。
+   • look=quic 且没有 sni：客户端按密码+服务器自动从 29 个 Akamai HTTP/3 站点选站，
+     域名被切断时自动换站/换端口（需 nftables 防火墙开着且云安全组放行备用 UDP 端口）。
+   • 面板「设置」里可下拉选择伪装域名（默认自动=29 个 Akamai 站点，内置 29 个站点，保留自定义值），也可在链接里加 &sni=你的域名（勿用 google/youtube/facebook）。
+   • 隧道网段固定默认 10.9.0.0/24（客户端 tun-addr 10.9.0.2/24，与服务端 -tun-addr 10.9.0.1/24 对应），
+     节点链接不写 ip=；自定义网段仍可写 ip=。
+   • let-in 默认 false（普通客户端不需要改）。
+
+4. 使用（原生图形界面）
+   打开 TsuBasa 后是类似 Clash Verge 的主窗口，顶部可切换
+   「TUN 全局 / 本地代理」并启动、停止、重启核心；关闭主窗口后
+   应用保留在菜单栏（顶部状态栏图标），点图标可打开主窗口、
+   启停核心、进入设置或退出。
+
+   • TUN 全局模式：需要管理员密码，所有流量经隧道，
+     国内地址直连（route.domestic = "cn"），停止时自动恢复路由与 DNS。
+   • 本地代理模式：免密码，SOCKS5 / HTTP 共用 127.0.0.1:1080，
+     不接管系统流量，在应用或系统网络设置里手动填代理。
+     本地代理模式同样按主配置的分流规则/直连网段处理，并支持多节点 +
+     策略组（lanes）：各策略组选的节点分别建独立会话，direct 直连、block
+     拒绝、proxy/当前节点走默认出口（内置核心补丁，上游 314.03 的 socks
+     模式原本不支持 nodes/lanes）。面板保留完整节点列表；切节点/策略组后
+     重启核心生效。
+   • 「组网」页（Mesh，仅 TUN 全局模式）：粘贴服务端 ./install.sh mesh invite 的邀请码或
+     mesh share 的分享码加入网络，可创建/离开网络、查看成员，并把带 exit 权限的成员
+     设为当前出口（成员名形如 nas.internal）；本地代理 SOCKS 模式不支持 Mesh。
+   • 主窗口左侧：首页（当前节点、延迟/丢包、流量曲线、快速切换）、
+     代理（节点卡片、添加/编辑/删除 tsubasa:// 节点；不显示延迟）、订阅、连接、日志、
+     规则（v13 含王者荣耀国际服）、设置（协议、MTU、DNS、FEC、Streams 等 +
+     原始 TOML 编辑）。
+   • 应用设置（⌘,）：开机自启、打开应用时自动启动核心、
+     默认模式、外观（跟随系统/浅色/深色）。
+
+   注意：
+   • TUN 模式配置修改多数会热生效，切换出口/策略组节点立即生效；
+     本地代理模式切换节点/策略组、修改设置/规则后均需重启核心生效；
+     新增节点/订阅后如核心未运行，先启动或重启核心再使用。
+   • macOS 不支持按应用路由；启动 TUN 前应用会自动把 route.rules 中的
+     地址/程序规则写成系统路由或规则，原配置先备份为 yamabiko.toml.bak-时间戳。
+
+5. 说明与限制
+   macOS 版支持 utun 全局分流与本地代理；不支持按应用路由和
+   网关模式。本地面板仅监听 127.0.0.1:9377，控制接口
+   127.0.0.1:9301（TCP 仅只读，完整控制 API 走配置文件旁
+   的 unix socket yamabiko.sock，由面板自动连接），均不对外开放。
+
+   日志：~/Library/Logs/Yamabiko/yamabiko.log
+
+6. 内容
+   TsuBasa.app 由以下部分组成：
+   • 原生 SwiftUI 外壳（主窗口 + 菜单栏图标 + 设置），
+     由本机 Xcode 编译；
+   • yamabiko 核心 314.03（darwin/arm64，官方
+     github.com/AFK-in-RL/yamabiko v314.03 + 本地 socks 分流/多节点 lanes 补丁，
+     源码见 core-patch/）；
+   • 本地面板 yamabiko-panel 314.03-split1（Go 源码在 panel/，
+     内嵌 dashboard 页面与 v13 分组规则回退，适配 unix 控制接口）。
+
+   项目主页：https://github.com/AFK-in-RL/yamabiko

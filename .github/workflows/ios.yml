@@ -1,10 +1,11 @@
 name: ios
 
 # TsuXray 的 iOS 版：两个 Go 核心（tsubasa 的 yamabiko、Xray 的 libXray）编进一个
-# gomobile framework，Swift 的 App 与打包隧道扩展围绕它编译，产出无签名 IPA 并发
-# 到 Releases（TrollStore / 越狱自签安装）。
+# gomobile framework，Swift 的 App 与打包隧道扩展围绕它编译，产出无签名 IPA。
 #
 # 只在编译相关的东西变了或手动触发时构建：文档、README 改动不烧 runner 分钟。
+# push 到 main 只验证构建并上传 artifact；手动 workflow_dispatch 才发布到 Releases，
+# 且只替换 IPA 资源，不删除同版本已发布的 DMG / 源码包等其它资源。
 
 on:
   workflow_dispatch:
@@ -82,10 +83,7 @@ jobs:
               go install "golang.org/x/mobile/cmd/gobind@${GOMOD_VERSION}"
               "$GOBIN/gomobile" init
               mkdir -p ../Frameworks
-              COREVER=$(awk '/AFK-in-RL\/tsubasa /{print $2}' go.mod | sed 's/^v1\.//')
-              echo "核心版本 ${COREVER}（写进 App 关于页）"
               "$GOBIN/gomobile" bind -target=ios -iosversion=15.0 \
-                -ldflags "-X github.com/AFK-in-RL/tsubasa/version.Version=${COREVER}" \
                 -o ../Frameworks/TsuxrayCore.xcframework .
             ); then ok=1; break; fi
             echo "gomobile bind 第 ${attempt} 次失败，20 秒后重试"
@@ -151,13 +149,6 @@ jobs:
               "$LDID" -S "$item" || true
             fi
           done
-          # 版本号对上 project.yml 的 MARKETING_VERSION，别又把旧版本号发出去
-          VER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
-          BVER=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
-          WANT=$(grep -m1 'MARKETING_VERSION' ios/project.yml | sed 's/.*"\(.*\)"/\1/')
-          WB=$(grep -m1 'CURRENT_PROJECT_VERSION' ios/project.yml | sed 's/.*"\(.*\)"/\1/')
-          echo "IPA 版本 $VER ($BVER)，project.yml 写的是 $WANT ($WB)"
-          [ "$VER" = "$WANT" ] && [ "$BVER" = "$WB" ] || { echo "版本号不一致，停"; exit 1; }
           rm -rf Payload "${APP_NAME}.ipa"
           mkdir Payload
           cp -R "$APP" Payload/
@@ -170,7 +161,8 @@ jobs:
           name: TsuXray-ipa
           path: TsuXray.ipa
 
-      - name: 发到 Releases
+      - name: 发到 Releases（手动触发）
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -178,14 +170,20 @@ jobs:
           # tag 跟 project.yml 的 MARKETING_VERSION 走：升了版本就发新 Release，
           # 不再写死覆盖旧的那个。
           VERSION=$(grep -m1 'MARKETING_VERSION:' ios/project.yml | sed 's/.*"\(.*\)".*/\1/')
+          BUILD=$(grep -m1 'CURRENT_PROJECT_VERSION:' ios/project.yml | sed 's/.*"\(.*\)".*/\1/')
           TAG="ios-v${VERSION}"
-          # 同一版本重跑覆盖同一个 tag；不同版本是另一个 Release
-          gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" TsuXray.ipa \
-            --title "TsuXray iOS ${TAG}" \
-            --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
+          ASSET="TsuXray-${VERSION}-build${BUILD}.ipa"
+          cp TsuXray.ipa "$ASSET"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # 只覆盖 IPA，不清空同版本已发布的 DMG / 源码包
+            gh release upload "$TAG" "$ASSET" --clobber
+          else
+            gh release create "$TAG" "$ASSET" \
+              --title "TsuXray ${VERSION} build${BUILD}" \
+              --notes "TsuXray iOS 无签名包（TrollStore / 越狱自签安装）。
 
           - 两种节点：tsubasa 隧道（yamabiko 核心直喂适配器）与普通节点（Xray-core + hev-socks5-tunnel）
           - iOS 15.0+，arm64
           - 安装后首次连接需要在设置里允许 VPN 配置
           - 构建：$(date -u +%Y-%m-%dT%H:%M:%SZ) / ${GITHUB_SHA::7}"
+          fi

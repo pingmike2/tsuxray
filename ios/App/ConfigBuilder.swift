@@ -64,8 +64,7 @@ enum ConfigBuilder {
     static func yamabikoConfig(node: Node, nodes: [Node], groups: [NodeGroup],
                                settings: Settings, rules: [ManualRule]) -> String {
         let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
-        // 始终走 nodes 写法：老的 exits 写法表达不了 look / via，rc.3 / 300.04 的节点
-        // 走它会连不上（没有 look，服务端不认）。只有当前节点、没分组时 nodes 里就它一个。
+        // 始终走 nodes 写法（313.71 只使用 nodes/lanes 配置）。
         return yamabikoNodesConfig(node: node, nodes: nodes, settings: settings,
                                    rules: rules, plan: plan.resolved)
     }
@@ -131,23 +130,6 @@ enum ConfigBuilder {
         // 持续唤醒扩展。要防泄漏选「禁止」。设置哪档就执行哪档。
         default: return "direct"
         }
-    }
-
-    /// 端口跳跃间隔与上行限速：配置顶层键，不在节点 URI 里。
-    /// 313 parser 实测：hop 不是 duration、max-rate 不是「数字+k/M/G」时
-    /// 整份配置被拒、隧道起不来。链接导入/手填的无效值直接丢弃（同
-    /// fecTarget 的处理），不要拖垮整份配置。
-    static func hopAndRateLines(_ node: Node) -> String {
-        var out = ""
-        let hop = node.hop.trimmingCharacters(in: .whitespaces)
-        if hop.range(of: #"^[0-9]+(\.[0-9]+)?(ms|s|m|h)$"#, options: .regularExpression) != nil || hop == "0" {
-            out += "hop = \"\(hop)\"\n"
-        }
-        let rate = node.maxRate.trimmingCharacters(in: .whitespaces)
-        if rate.range(of: #"^[0-9]+(\.[0-9]+)?[kKmMgG]$"#, options: .regularExpression) != nil {
-            out += "max-rate = \"\(rate)\"\n"
-        }
-        return out
     }
 
     /// 多节点配置里每个节点的名字（App 侧 id → 核心里的名字）。
@@ -258,7 +240,6 @@ enum ConfigBuilder {
         // 换成国内解析器，拿到就近节点；Cloudflare 国内的站点也才能落到 cn 网段走直连。
         let dnsList = settings.ruleMode == 0 ? ["223.5.5.5", "119.29.29.29"] : ["1.1.1.1", "8.8.8.8"]
         out += "dns = [\(dnsList.map { "\"\($0)\"" }.joined(separator: ", "))]\n"
-        out += hopAndRateLines(activeNode)
         // 1280：warp 路径 PMTU 实测 1400（内含 60 字节 WG 开销），
         // 1380 的隧道包 + 60 > 1400 会被 DF 丢，大包（视频）就断；
         // 1280 留足余量，小包网页不受影响。
@@ -286,25 +267,7 @@ enum ConfigBuilder {
         // 不然一串乱码写进配置，核心整份拒收、隧道起不来。
         let fecTarget = Double(settings.fecTarget).flatMap { (0..<1).contains($0) ? $0 : nil } ?? 0.0005
         out += "\nreorder-depth = 64\nconn-window = \"\(connWindow)\"\n[fec]\nenabled = \(activeNode.fec)\ngen = 8\nharq = true\ntarget = \(fecTarget)\n"
-        // 313: 不再写 obfs prefix="tls"——UDP 数据报以 TLS 记录头(17 03 03)开头
-        // 是可被一条规则识别的指纹；不写 prefix 时核心按线路选（UDP 无前缀、
-        // faketcp 下才是 TLS 头）。旧链接 obfs=tls 只表示混淆开，无需改。
-        out += "\n[obfs]\nenabled = \(activeNode.obfs)\n"
-        // [cc] 只写 enabled：compete 是旧速率控制的键，310.29 起核心只读不用，不再写。
-        // cc=auto（params ccMode=auto）：按上次实测丢包决定——TunnelManager 把
-        // /status 的 loss_pct（百分数值）存进 UserDefaults lastLossPct，
-        // >=2% 开、<2% 关、没数据关（Copa 默认关）。
-        let ccEnabled: Bool
-        if activeNode.ccMode == "auto" {
-            if UserDefaults.standard.object(forKey: "lastLossPct") != nil {
-                ccEnabled = UserDefaults.standard.double(forKey: "lastLossPct") >= 2.0
-            } else {
-                ccEnabled = false
-            }
-        } else {
-            ccEnabled = activeNode.cc
-        }
-        out += "\n[cc]\nenabled = \(ccEnabled)\n"
+        // 313.71 默认关闭 Copa CC（[cc] 不写即 enabled=false）；编辑页已移除 Copa 设置。
         // streams.udp 保持关（显式写 false）：313 两端都新时 UDP-on-streams
         // 已与包模式同速，但出口 <=312.25 时 QUIC-on-stream 只有约 1/10 速；
         // 本机节点/分流 lane 可能混着旧服务端，包模式 UDP 本来就能跑
@@ -394,265 +357,4 @@ enum ConfigBuilder {
         return out
     }
 
-    // MARK: - Xray
-
-    static func streamSettings(_ node: Node) -> [String: Any] {
-        var stream: [String: Any] = ["network": node.network.isEmpty ? "tcp" : node.network]
-        let security = node.security.lowercased()
-        if security == "reality" {
-            var reality: [String: Any] = [
-                "publicKey": node.publicKey,
-                "shortId": node.shortId,
-                "spiderX": "/",
-            ]
-            if !node.fingerprint.isEmpty { reality["fingerprint"] = node.fingerprint }
-            if !node.sni.isEmpty { reality["serverName"] = node.sni }
-            stream["security"] = "reality"
-            stream["realitySettings"] = reality
-        } else if security == "tls" {
-            var tls: [String: Any] = [:]
-            if !node.sni.isEmpty { tls["serverName"] = node.sni }
-            if !node.fingerprint.isEmpty { tls["fingerprint"] = node.fingerprint }
-            stream["security"] = "tls"
-            stream["tlsSettings"] = tls
-        } else {
-            stream["security"] = "none"
-        }
-        switch node.network {
-        case "ws":
-            var ws: [String: Any] = ["path": node.path.isEmpty ? "/" : node.path]
-            if !node.host.isEmpty { ws["headers"] = ["Host": node.host] }
-            stream["wsSettings"] = ws
-        case "grpc":
-            stream["grpcSettings"] = ["serviceName": node.path]
-        case "http":
-            if !node.host.isEmpty || !node.path.isEmpty {
-                stream["httpSettings"] = ["path": node.path, "host": [node.host]]
-            }
-        default:
-            break
-        }
-        return stream
-    }
-
-    static func outbound(_ node: Node, tag: String = "proxy") -> [String: Any] {
-        var out: [String: Any] = ["tag": tag]
-        let address = node.address
-        switch node.type {
-        case "vless":
-            var user: [String: Any] = ["id": node.uuid, "encryption": "none"]
-            if !node.flow.isEmpty { user["flow"] = node.flow }
-            out["protocol"] = "vless"
-            out["settings"] = ["vnext": [[
-                "address": address, "port": node.port, "users": [user],
-            ]]]
-        case "vmess":
-            out["protocol"] = "vmess"
-            out["settings"] = ["vnext": [[
-                "address": address, "port": node.port,
-                "users": [[
-                    "id": node.uuid, "alterId": node.alterId,
-                    "security": node.method.isEmpty ? "auto" : node.method,
-                ]],
-            ]]]
-        case "trojan":
-            out["protocol"] = "trojan"
-            out["settings"] = ["servers": [[
-                "address": address, "port": node.port, "password": node.password,
-            ]]]
-        case "ss":
-            out["protocol"] = "shadowsocks"
-            out["settings"] = ["servers": [[
-                "address": address, "port": node.port,
-                "method": node.method, "password": node.password,
-            ]]]
-        case "socks":
-            var server: [String: Any] = ["address": address, "port": node.port]
-            if !node.username.isEmpty || !node.password.isEmpty {
-                server["users"] = [["user": node.username, "pass": node.password]]
-            }
-            out["protocol"] = "socks"
-            out["settings"] = ["servers": [server]]
-        default:
-            out["protocol"] = "freedom"
-            out["settings"] = [String: Any]()
-            return out
-        }
-        out["streamSettings"] = streamSettings(node)
-        return out
-    }
-
-    static func dnsServer(_ address: String, domains: [String]?, expect: [String]?,
-                          tag: String, skipFallback: Bool) -> [String: Any] {
-        var out: [String: Any] = ["address": address, "timeoutMs": 1500,
-                                  "skipFallback": skipFallback, "tag": tag]
-        if !address.contains("://") { out["port"] = 53 }
-        if let domains { out["domains"] = domains }
-        if let expect { out["expectIPs"] = expect }
-        return out
-    }
-
-    /// Clash 规则的顺序就是匹配顺序（先命中先用）；IPv6 禁止规则放在最前。
-    /// 在线分组规则无 MATCH 兜底（build64 去掉漏网之鱼）：未命中先过
-    /// 模式默认（自动分流的国内直连 / 全局直连），其余显式落 proxy，
-    /// 即首页选中的节点。用户手写 MATCH 时它就是兜底，不再追加模式默认。
-    static func routingRules(_ settings: Settings, rules: [ManualRule],
-                             tags: [String: String] = [:]) -> [[String: Any]] {
-        var out: [[String: Any]] = [
-            ["type": "field", "port": "53", "outboundTag": "dns-out"],
-        ]
-        // Xray 路径没有"隧道内 IPv6"的能力：第 3 档对它按禁止处理（放行=直连泄漏）
-        if settings.ipv6Mode != 2 && settings.ipv6Mode != 3 {
-            out.append(["type": "field", "ip": ["::/0"], "outboundTag": "block"])
-        }
-        // 局域网直连，先于用户规则（否则 MATCH,PROXY 会把访问路由器的包也送走）
-        out.append(["type": "field", "ip": lanCIDRs, "outboundTag": "direct"])
-
-        // 相邻、同目标、同类（域名 / IP）的规则合成一条：一条 5000 个 CIDR 的规则
-        // 只有一次集合查找，5000 条一条一个 CIDR 的规则每条连接都要顺序扫 5000 次。
-        // 同目标时域名/IP 两类的相对顺序无所谓，换目标才落盘，所以语义和逐条写一致。
-        var pendingTarget: String?
-        var pendingDomains: [String] = []
-        var pendingIPs: [String] = []
-        var seenDomains = Set<String>()
-        var seenIPs = Set<String>()
-
-        func flushPending() {
-            guard let target = pendingTarget else { return }
-            if !pendingDomains.isEmpty {
-                out.append(["type": "field", "outboundTag": target, "domain": pendingDomains])
-            }
-            if !pendingIPs.isEmpty {
-                out.append(["type": "field", "outboundTag": target, "ip": pendingIPs])
-            }
-            pendingTarget = nil
-            pendingDomains = []
-            pendingIPs = []
-            seenDomains.removeAll()
-            seenIPs.removeAll()
-        }
-
-        var hasMatch = false
-        for rule in rules {
-            // 规则指向分组时出站是那个分组的 outbound；组没建/没节点
-            // （含已去掉的漏网之鱼）退回 proxy，即首页节点——不能把
-            // "group:<名字>" 原样当 outboundTag，Xray 没有这个出站。
-            let target = rule.groupName.flatMap { tags[$0] }
-                ?? (rule.groupName != nil ? "proxy" : rule.action)
-            switch rule.kind {
-            case .domain, .suffix, .keyword, .geosite:
-                guard let matcher = rule.xrayDomain else { continue }
-                if pendingTarget != target { flushPending(); pendingTarget = target }
-                if seenDomains.insert(matcher).inserted { pendingDomains.append(matcher) }
-            case .geoip:
-                let value = "geoip:\(rule.value)"
-                if pendingTarget != target { flushPending(); pendingTarget = target }
-                if seenIPs.insert(value).inserted { pendingIPs.append(value) }
-            case .cidr:
-                // 在线全球直连含局域网 CIDR（build55），上面已有一条局域网直连，不重复
-                if rule.expanded, lanCIDRs.contains(rule.value) { continue }
-                if pendingTarget != target { flushPending(); pendingTarget = target }
-                if seenIPs.insert(rule.value).inserted { pendingIPs.append(rule.value) }
-            case .match:
-                flushPending()
-                out.append(["type": "field", "network": "tcp,udp", "outboundTag": target])
-                hasMatch = true
-            case .ruleSet:
-                continue   // 已经在 RuleExpander 里展开，没展开的说明缺内容，跳过
-            }
-        }
-        flushPending()
-
-        if hasMatch { return out }
-        if settings.ruleMode == 0 {
-            out.append(["type": "field", "domain": ["geosite:cn"], "outboundTag": "direct"])
-            out.append(["type": "field", "ip": ["geoip:cn"], "outboundTag": "direct"])
-        }
-        if settings.ruleMode == 2 {
-            out.append(["type": "field", "network": "tcp,udp", "outboundTag": "direct"])
-        } else {
-            // 无 MATCH 兜底组：未命中任何分组的流量走首页节点（proxy
-            // 是首个出站，本来也是 Xray 默认，写显式行不靠出站顺序）。
-            out.append(["type": "field", "network": "tcp,udp", "outboundTag": "proxy"])
-        }
-        return out
-    }
-
-    /// Xray-core 配置：SOCKS 入站只监听回环，hev-socks5-tunnel（tun2socks）
-    /// 把适配器的包送进来。geoip.dat / geosite.dat 由扩展的 bundle 提供。
-    static func xrayConfig(node: Node, nodes: [Node], groups: [NodeGroup], settings: Settings,
-                           rules: [ManualRule], socksPort: Int) -> String {
-        let plan = resolveGroups(rules: rules, groups: groups, nodes: nodes)
-        var tags: [String: String] = [:]
-        var groupOutbounds: [[String: Any]] = []
-        for item in plan.resolved {
-            tags[item.name] = item.tag
-            groupOutbounds.append(outbound(item.node, tag: item.tag))
-        }
-        let dnsDirect = settings.dnsDirect.isEmpty ? "https://223.5.5.5/dns-query" : settings.dnsDirect
-        let dnsProxy = settings.dnsProxy.isEmpty ? "https://1.1.1.1/dns-query" : settings.dnsProxy
-
-        var manualDirect: [String] = []
-        var manualProxy: [String] = []
-        for rule in rules where !rule.expanded {
-            guard let matcher = rule.xrayDomain else { continue }
-            if rule.action == "direct" { manualDirect.append(matcher) }
-            else if rule.action == "proxy" || rule.action.hasPrefix("group:") { manualProxy.append(matcher) }
-        }
-
-        var servers: [[String: Any]] = []
-        servers.append(dnsServer(dnsDirect, domains: ["geosite:cn"] + manualDirect,
-                                 expect: ["geoip:cn"], tag: "dns-direct", skipFallback: true))
-        servers.append(dnsServer(dnsProxy, domains: ["geosite:geolocation-!cn"] + manualProxy,
-                                 expect: ["geoip:!cn"], tag: "dns-proxy", skipFallback: true))
-        let fallback = dnsServer(dnsProxy, domains: nil, expect: nil,
-                                 tag: "dns-proxy", skipFallback: false)
-        servers.append(fallback)
-
-        let levels = ["info", "warning", "error"]
-        let logLevel = settings.debugLog ? "debug" : levels[min(2, max(0, settings.logLevel))]
-
-        let inbound: [String: Any] = [
-            "tag": "socks-in",
-            "listen": "127.0.0.1",
-            "port": socksPort,
-            "protocol": "socks",
-            "settings": ["auth": "noauth", "udp": true],
-            "sniffing": [
-                "enabled": true,
-                "destOverride": ["http", "tls", "quic"],
-                "routeOnly": true,
-            ],
-        ]
-
-        let config: [String: Any] = [
-            "log": ["loglevel": logLevel],
-            "dns": [
-                "queryStrategy": "UseIPv4",
-                "serveStale": true,
-                "serveExpiredTTL": 3600,
-                "enableParallelQuery": true,
-                "disableFallbackIfMatch": true,
-                "servers": servers,
-            ],
-            "inbounds": [inbound],
-            "outbounds": [
-                outbound(node),
-            ] + groupOutbounds + [
-                ["tag": "direct", "protocol": "freedom",
-                 "streamSettings": ["sockopt": ["domainStrategy": "UseIPv4"]]],
-                ["tag": "dns-out", "protocol": "dns"],
-                ["tag": "block", "protocol": "freedom",
-                 "settings": ["finalRules": [["action": "block", "delay": 0]]]],
-            ],
-            "routing": [
-                "domainStrategy": "IPIfNonMatch",
-                "rules": routingRules(settings, rules: rules, tags: tags),
-            ],
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8)
-        else { return "{}" }
-        return text
-    }
 }
